@@ -2715,8 +2715,73 @@ function csvEscape(v) {
   return /[",\n]/.test(s) ? '"' + s.replace(/"/g,'""') + '"' : s;
 }
 function generarCSVPlanilla(kiosko, periodo, resultado) {
-  const encabezados = ['Colaborador','Puesto','Total ingresos','Total deducciones','Neto a pagar'];
-  const filas = resultado.colaboradores.map(c => [c.colaborador, c.puesto||'', Math.round(c.totalIngresos), Math.round(c.totalDeducciones), Math.round(c.neto)]);
+  // Exporta TODAS las columnas y rubros (mismo set y nombres que la hoja
+  // PlanillasDetalle) para que Contabilidad pueda recrear los cálculos.
+  const rnd = v => (v === undefined || v === null || v === '' || isNaN(v)) ? '' : Math.round(Number(v));
+  const num = v => (v === undefined || v === null || v === '') ? '' : v;
+  const txtFeriados = arr => (arr || []).map(f => `${fechaBonita(f.fecha)} (${f.nombre || ''})`).join('; ');
+  const txtVac = arr => (arr || []).map(v => `${fmtFechaRango(v.fechaInicio, v.fechaFin)} (${v.dias}d)${v.observaciones ? ' · ' + v.observaciones : ''}`).join('; ');
+  const txtPermiso = arr => (arr || []).map(v => `${fmtFechaRango(v.fechaInicio, v.fechaFin)} (${v.dias}d)${v.motivo ? ' · ' + v.motivo : ''}`).join('; ');
+  const txtDNT = arr => (arr || []).map(x => `${x.motivo}: ${x.dias}d${x.comentario ? ' (' + x.comentario + ')' : ''}`).join('; ');
+  const txtTard = arr => (arr || []).map(t => `${fechaBonita(t.fecha)}${t.horas ? ' (' + t.horas + 'h)' : ''}${t.observaciones ? ' · ' + t.observaciones : ''}`).join('; ');
+  const txtExtra = c => {
+    const f = (c.extraFechas || []).map(fechaBonita);
+    const j = c.extraJustificaciones || [];
+    return f.map((fe, i) => fe + (j[i] ? ' · ' + j[i] : '')).join('; ');
+  };
+
+  // Cada columna = [encabezado, función(colaborador)].
+  const cols = [
+    ['Kiosko', () => kiosko],
+    ['Periodo', () => periodo],
+    ['Colaborador', c => c.colaborador],
+    ['Puesto', c => c.puesto || ''],
+    ['Es extra', c => c.esExtra ? 'Sí' : 'No'],
+    ['Salario mensual', c => rnd(c.salario)],
+    ['Salario diario', c => rnd(c.salarioDiario)],
+    ['Salario por hora', c => rnd(c.salarioHora)],
+    ['Horas regulares', c => num(c.horasRegulares)],
+    ['Horas regulares monto', c => rnd(c.horasRegularesMonto)],
+    ['Horas extra 50%', c => num(c.extra50Horas)],
+    ['Horas extra 50% monto', c => rnd(c.extra50Monto)],
+    ['Horas extra 100%', c => num(c.extra100Horas)],
+    ['Horas extra 100% monto', c => rnd(c.extra100Monto)],
+    ['Feriados monto', c => rnd(c.feriadosMonto)],
+    ['Incapacidad CCSS monto', c => rnd(c.incapCCSSMonto)],
+    ['Incapacidad INS monto', c => rnd(c.incapINSMonto)],
+    ['Incapacidad interna monto', c => rnd(c.incapInternaMonto)],
+    ['Vacaciones días', c => num(c.vacacionesDias)],
+    ['Vacaciones monto', c => rnd(c.vacacionesMonto)],
+    ['Subsidio monto', c => rnd(c.subsidioMonto)],
+    ['Servicio 10% monto', c => rnd(c.servicio10Monto)],
+    ['Tips monto', c => rnd(c.tipsMonto)],
+    ['Días no trabajados', c => num(c.diasNoTrabajadosTotal)],
+    ['Días no trabajados monto', c => rnd(c.diasNoTrabajadosMonto)],
+    ['Tardanza horas', c => num(c.tardanzaHoras)],
+    ['Tardanza monto', c => rnd(c.tardanzaMonto)],
+    ['Total ingresos', c => rnd(c.totalIngresos)],
+    ['CCSS registrado', c => c.ccssRegistrado ? 'Sí' : 'No'],
+    ['Base CCSS utilizada', c => rnd(c.baseCCSSFinal)],
+    ['CCSS obrera monto', c => rnd(c.ccssObreraMonto)],
+    ['Adelanto salario', c => rnd(c.adelanto)],
+    ['Compras aprobadas', c => rnd(c.compras)],
+    ['Otras deducciones', c => rnd(c.otras)],
+    ['Embargo salarial', c => rnd(c.embargo)],
+    ['Pensión alimenticia', c => rnd(c.pension)],
+    ['Total deducciones', c => rnd(c.totalDeducciones)],
+    ['Neto a pagar', c => rnd(c.neto)],
+    ['Comentario horas regulares', c => c.comentarioHorasRegulares || ''],
+    ['Horas extra detalle', c => txtExtra(c)],
+    ['Feriados detalle', c => txtFeriados(c.feriadosPagados)],
+    ['Vacaciones detalle', c => txtVac(c.vacacionesFechas)],
+    ['Permiso sin goce días', c => num(c.permisoDias)],
+    ['Permiso sin goce detalle', c => txtPermiso(c.permisoFechas)],
+    ['Días no trabajados detalle', c => txtDNT(c.diasNoTrabajadosDetalle)],
+    ['Tardanza detalle', c => txtTard(c.tardanzaDetalle)]
+  ];
+
+  const encabezados = cols.map(x => x[0]);
+  const filas = resultado.colaboradores.map(c => cols.map(x => x[1](c)));
   const csv = [encabezados].concat(filas).map(fila => fila.map(csvEscape).join(',')).join('\n');
   const blob = new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8;' });
   return URL.createObjectURL(blob);
