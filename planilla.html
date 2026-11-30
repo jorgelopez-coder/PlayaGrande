@@ -1473,6 +1473,13 @@ function usarSubsidioDiasAuto(i) {
   WIZARD_PARTICIPANTES[i].subsidioDiasManual = '';
   renderPaso2();
 }
+// Editar los dias del subsidio directamente en la tabla del banner de Tamarindo.
+// Igual que el campo del Detalle: vacio = volver al automatico del horario
+// (dias 'trabajo' del horario; no cuenta libres ni vacaciones).
+function setSubsidioDiasManualTam(i, valor) {
+  setSubsidioDiasManual(i, valor);
+  renderPaso2();
+}
 let PASO2_EXPANDIDO = -1;
 // ¿La captura de incidencias está bloqueada? (ya se envió a aprobación / se
 // aprobó / se calculó). Para editar hay que reabrir la planilla.
@@ -1519,7 +1526,7 @@ function renderPaso2() {
   const bannerSubsidioTam = esTam ? `
     <div class="card" style="border-left:3px solid var(--green)">
       <p class="card-title" style="margin:0 0 6px">🍽️ Subsidio por día trabajado (Tamarindo)</p>
-      <p class="hint" style="display:block;margin:0 0 10px">Definí el monto por día una sola vez — se aplica a todos los colaboradores incluidos. Los días se precargan del horario de la quincena y quedan editables en el "Detalle ▸ Subsidio" de cada persona.</p>
+      <p class="hint" style="display:block;margin:0 0 10px">Definí el monto por día una sola vez — se aplica a todos los colaboradores incluidos. Los días se precargan del horario de la quincena (solo días laborados; no cuentan días libres ni vacaciones) y podés ajustarlos acá o en el "Detalle ▸ Subsidio" de cada persona.</p>
       <div class="field" style="max-width:220px">
         <label>Monto por día (₡)</label>
         <input type="number" min="0" step="100" value="${subsidioMontoActual}" ${bloqueado?'disabled':''} onchange="aplicarSubsidioMontoTam(this.value)" placeholder="0">
@@ -1529,7 +1536,8 @@ function renderPaso2() {
         <thead><tr><th>Colaborador</th><th style="text-align:right">Días (horario)</th><th style="text-align:right">₡/día</th><th style="text-align:right">Subsidio</th></tr></thead>
         <tbody>${incluidosSub.map(pp => {
           const pv = calcularClientePreview(pp);
-          return `<tr><td>${pp.nombre}${pp.esExtra?'<span class="tag-manual">Extra</span>':''}</td><td class="monto">${pv.subsidioDias||0}</td><td class="monto">${fmt(pp.subsidioMonto)}</td><td class="monto">${fmt(pv.subsidioMonto)}</td></tr>`;
+          const idxSub = WIZARD_PARTICIPANTES.indexOf(pp);
+          return `<tr><td>${pp.nombre}${pp.esExtra?'<span class="tag-manual">Extra</span>':''}</td><td class="monto"><input type="number" min="0" step="1" value="${pv.subsidioDias||0}" ${bloqueado?'disabled':''} style="width:64px;text-align:right" onchange="setSubsidioDiasManualTam(${idxSub}, this.value)"></td><td class="monto">${fmt(pp.subsidioMonto)}</td><td class="monto">${fmt(pv.subsidioMonto)}</td></tr>`;
         }).join('')}</tbody>
       </table>` : '<p class="hint" style="display:block;margin-top:4px">Poné un monto mayor a 0 para que se aplique el subsidio.</p>'}
     </div>` : '';
