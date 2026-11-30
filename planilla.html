@@ -2737,6 +2737,10 @@ function generarCSVPlanilla(kiosko, periodo, resultado) {
     ['Colaborador', c => c.colaborador],
     ['Puesto', c => c.puesto || ''],
     ['Es extra', c => c.esExtra ? 'Sí' : 'No'],
+    ['Cédula', c => datosPersonalPago(c.colaborador).cedula || ''],
+    ['Banco', c => datosPersonalPago(c.colaborador).banco || ''],
+    ['Tipo cuenta', c => datosPersonalPago(c.colaborador).tipoCuenta || ''],
+    ['Número de cuenta', c => datosPersonalPago(c.colaborador).cuenta || ''],
     ['Salario mensual', c => rnd(c.salario)],
     ['Salario diario', c => rnd(c.salarioDiario)],
     ['Salario por hora', c => rnd(c.salarioHora)],
@@ -2785,6 +2789,42 @@ function generarCSVPlanilla(kiosko, periodo, resultado) {
   const csv = [encabezados].concat(filas).map(fila => fila.map(csvEscape).join(',')).join('\n');
   const blob = new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8;' });
   return URL.createObjectURL(blob);
+}
+
+// Convierte las filas guardadas de PlanillasDetalle (claves Title Case) al
+// formato camelCase que espera generarCSVPlanilla, para poder descargar el
+// mismo Excel/CSV completo desde el Historial (quincenas ya calculadas).
+function detalleAResultadoCSV(detalle) {
+  const pj = v => { try { const x = JSON.parse(v); return Array.isArray(x) ? x : []; } catch (e) { return []; } };
+  const sumDias = arr => arr.reduce((a, x) => a + (Number(x.dias) || 0), 0);
+  return {
+    colaboradores: detalle.map(d => {
+      const vac = pj(d['Vacaciones detalle']);
+      const dnt = pj(d['Días no trabajados detalle']);
+      return {
+        colaborador: d['Colaborador'], puesto: d['Puesto'] || '', esExtra: esSiTexto(d['Es extra']),
+        salario: d['Salario mensual'], salarioDiario: d['Salario diario'], salarioHora: d['Salario por hora'],
+        horasRegulares: d['Horas regulares'], comentarioHorasRegulares: d['Comentario horas regulares'] || '',
+        horasRegularesMonto: d['Horas regulares monto'],
+        extra50Horas: d['Horas extra 50%'], extra50Monto: d['Horas extra 50% monto'],
+        extra100Horas: d['Horas extra 100%'], extra100Monto: d['Horas extra 100% monto'],
+        extraFechas: pj(d['Horas extra fechas']), extraJustificaciones: pj(d['Horas extra justificaciones']),
+        feriadosMonto: d['Feriados monto'], feriadosPagados: pj(d['Feriados detalle']),
+        incapCCSSMonto: d['Incapacidad CCSS monto'], incapINSMonto: d['Incapacidad INS monto'],
+        incapInternaMonto: d['Incapacidad interna monto'],
+        vacacionesMonto: d['Vacaciones monto'], vacacionesDias: sumDias(vac), vacacionesFechas: vac,
+        subsidioMonto: d['Subsidio monto'], servicio10Monto: d['Servicio 10% monto'], tipsMonto: d['Tips monto'],
+        diasNoTrabajadosTotal: sumDias(dnt), diasNoTrabajadosMonto: d['Días no trabajados monto'], diasNoTrabajadosDetalle: dnt,
+        tardanzaHoras: d['Tardanza horas'], tardanzaMonto: d['Tardanza monto'], tardanzaDetalle: pj(d['Tardanza detalle']),
+        totalIngresos: d['Total ingresos'],
+        baseCCSSFinal: d['Base CCSS utilizada'], ccssRegistrado: esSiTexto(d['CCSS registrado']),
+        ccssObreraMonto: d['CCSS obrera monto'], adelanto: d['Adelanto salario'], compras: d['Compras aprobadas'],
+        otras: d['Otras deducciones'], embargo: d['Embargo salarial'], pension: d['Pensión alimenticia'],
+        totalDeducciones: d['Total deducciones'], neto: d['Neto a pagar'],
+        permisoDias: d['Permiso sin goce días'], permisoFechas: pj(d['Permiso sin goce detalle'])
+      };
+    })
+  };
 }
 
 // ── VISTA DE SOLO LECTURA (planilla ya aprobada) ─────────────────
@@ -2937,9 +2977,12 @@ async function cargarDetalleControl(fila, kiosko, periodo) {
     if (!detalle.length) { cuerpo.innerHTML = '<div class="empty-state">Sin detalle guardado para esta planilla.</div>'; return; }
     CONTROL_DETALLE_CTX = { detalle, kiosko, periodo };
     const totalNeto = detalle.reduce((a, d) => a + (Number(d['Neto a pagar']) || 0), 0);
+    if (!TODOS_PERSONAL.length) { try { await cargarDatosCompartidos(); } catch (e) {} }
+    const csvUrl = generarCSVPlanilla(kiosko, periodo, detalleAResultadoCSV(detalle));
     cuerpo.innerHTML = `
       <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px">
         <button class="btn-secondary" id="btn-control-pdf" onclick="descargarPDFControl()">Descargar PDF</button>
+        <a class="btn-secondary" href="${csvUrl}" download="Planilla_${kiosko}_${periodo}.csv" style="text-decoration:none;display:inline-block">Descargar Excel/CSV</a>
         ${fila['PDF URL'] ? `<a class="btn-secondary" href="${fila['PDF URL']}" target="_blank" style="text-decoration:none;display:inline-block">Ver PDF archivado ↗</a>` : ''}
       </div>
       ${renderResumenRubrosControl(detalle)}
