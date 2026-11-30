@@ -41,6 +41,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Inter+Tight:wght@600;700&display=swap" rel="stylesheet"/>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <style>
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
 :root{
@@ -2232,7 +2233,7 @@ async function generarCalculoFinalUI(btn) {
 
     const total = WIZARD_CALCULO_PREVIEW.totales.totalNeto;
     const pdfBase64 = await generarPDFPlanilla(kiosko, r.periodo, WIZARD_CALCULO_PREVIEW);
-    const csvUrl = generarCSVPlanilla(kiosko, r.periodo, WIZARD_CALCULO_PREVIEW);
+    const xlsxUrl = generarExcelPlanilla(kiosko, r.periodo, WIZARD_CALCULO_PREVIEW);
 
     let driveMsg = '', driveUrl = '';
     try {
@@ -2250,7 +2251,7 @@ async function generarCalculoFinalUI(btn) {
         <p class="card-title">Cálculo final generado ✓</p>
         <div style="display:flex;gap:10px;flex-wrap:wrap">
           <button class="btn-secondary" onclick='descargarPDF(${JSON.stringify(pdfBase64)}, ${JSON.stringify('Planilla_'+kiosko+'_'+r.periodo+'.pdf')})'>Descargar PDF</button>
-          <a class="btn-secondary" href="${csvUrl}" download="Planilla_${kiosko}_${r.periodo}.csv" style="text-decoration:none;display:inline-block">Descargar Excel/CSV</a>
+          <a class="btn-secondary" href="${xlsxUrl}" download="Planilla_${kiosko}_${r.periodo}.xlsx" style="text-decoration:none;display:inline-block">Descargar Excel</a>
           <button class="btn-wa" onclick='abrirWhatsApp(${JSON.stringify(textoWA)})'>
             <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12.04 2C6.58 2 2.13 6.45 2.13 11.91c0 1.75.46 3.45 1.32 4.95L2.05 22l5.25-1.38c1.45.79 3.08 1.21 4.74 1.21 5.46 0 9.91-4.45 9.91-9.91C21.95 6.45 17.5 2 12.04 2z"/></svg>
             Notificar por WhatsApp
@@ -2429,7 +2430,7 @@ async function aprobarPlanillaFinal() {
 
     const total = WIZARD_CALCULO_PREVIEW.totales.totalNeto;
     const pdfBase64 = await generarPDFPlanilla(kiosko, r.periodo, WIZARD_CALCULO_PREVIEW);
-    const csvUrl = generarCSVPlanilla(kiosko, r.periodo, WIZARD_CALCULO_PREVIEW);
+    const xlsxUrl = generarExcelPlanilla(kiosko, r.periodo, WIZARD_CALCULO_PREVIEW);
 
     let driveMsg = '';
     let driveUrl = '';
@@ -2448,7 +2449,7 @@ async function aprobarPlanillaFinal() {
         <p class="card-title">Planilla aprobada ✓</p>
         <div style="display:flex;gap:10px;flex-wrap:wrap">
           <button class="btn-secondary" onclick='descargarPDF(${JSON.stringify(pdfBase64)}, ${JSON.stringify('Planilla_'+kiosko+'_'+r.periodo+'.pdf')})'>Descargar PDF</button>
-          <a class="btn-secondary" href="${csvUrl}" download="Planilla_${kiosko}_${r.periodo}.csv" style="text-decoration:none;display:inline-block">Descargar Excel/CSV</a>
+          <a class="btn-secondary" href="${xlsxUrl}" download="Planilla_${kiosko}_${r.periodo}.xlsx" style="text-decoration:none;display:inline-block">Descargar Excel</a>
           <button class="btn-wa" onclick='abrirWhatsApp(${JSON.stringify(textoWA)})'>
             <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12.04 2C6.58 2 2.13 6.45 2.13 11.91c0 1.75.46 3.45 1.32 4.95L2.05 22l5.25-1.38c1.45.79 3.08 1.21 4.74 1.21 5.46 0 9.91-4.45 9.91-9.91C21.95 6.45 17.5 2 12.04 2z"/></svg>
             Notificar por WhatsApp
@@ -2714,11 +2715,12 @@ function csvEscape(v) {
   const s = String(v === undefined || v === null ? '' : v);
   return /[",\n]/.test(s) ? '"' + s.replace(/"/g,'""') + '"' : s;
 }
-function generarCSVPlanilla(kiosko, periodo, resultado) {
-  // Exporta TODAS las columnas y rubros (mismo set y nombres que la hoja
-  // PlanillasDetalle) para que Contabilidad pueda recrear los cálculos.
+function construirTablaPlanilla(kiosko, periodo, resultado) {
+  // Mismo set y nombres que la hoja PlanillasDetalle (para que Contabilidad
+  // recree los cálculos) + datos de pago desde el expediente. Devuelve
+  // { encabezados, filas } para armar la hoja "Detalle" del Excel.
   const rnd = v => (v === undefined || v === null || v === '' || isNaN(v)) ? '' : Math.round(Number(v));
-  const num = v => (v === undefined || v === null || v === '') ? '' : v;
+  const num = v => (v === undefined || v === null || v === '') ? '' : (isNaN(Number(v)) ? v : Number(v));
   const txtFeriados = arr => (arr || []).map(f => `${fechaBonita(f.fecha)} (${f.nombre || ''})`).join('; ');
   const txtVac = arr => (arr || []).map(v => `${fmtFechaRango(v.fechaInicio, v.fechaFin)} (${v.dias}d)${v.observaciones ? ' · ' + v.observaciones : ''}`).join('; ');
   const txtPermiso = arr => (arr || []).map(v => `${fmtFechaRango(v.fechaInicio, v.fechaFin)} (${v.dias}d)${v.motivo ? ' · ' + v.motivo : ''}`).join('; ');
@@ -2729,8 +2731,6 @@ function generarCSVPlanilla(kiosko, periodo, resultado) {
     const j = c.extraJustificaciones || [];
     return f.map((fe, i) => fe + (j[i] ? ' · ' + j[i] : '')).join('; ');
   };
-
-  // Cada columna = [encabezado, función(colaborador)].
   const cols = [
     ['Kiosko', () => kiosko],
     ['Periodo', () => periodo],
@@ -2783,16 +2783,34 @@ function generarCSVPlanilla(kiosko, periodo, resultado) {
     ['Días no trabajados detalle', c => txtDNT(c.diasNoTrabajadosDetalle)],
     ['Tardanza detalle', c => txtTard(c.tardanzaDetalle)]
   ];
-
   const encabezados = cols.map(x => x[0]);
   const filas = resultado.colaboradores.map(c => cols.map(x => x[1](c)));
-  const csv = [encabezados].concat(filas).map(fila => fila.map(csvEscape).join(',')).join('\n');
-  const blob = new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8;' });
+  return { encabezados: encabezados, filas: filas };
+}
+
+// Genera un Excel (.xlsx) real con dos hojas: "Detalle" (todas las columnas y
+// rubros) y "Resumen" (Kiosko, Periodo, Colaborador, Número de cuenta, Neto a
+// pagar). Devuelve un blob URL para el enlace de descarga.
+function generarExcelPlanilla(kiosko, periodo, resultado) {
+  const t = construirTablaPlanilla(kiosko, periodo, resultado);
+  const wb = XLSX.utils.book_new();
+  const wsDetalle = XLSX.utils.aoa_to_sheet([t.encabezados].concat(t.filas));
+  XLSX.utils.book_append_sheet(wb, wsDetalle, 'Detalle');
+  const resEnc = ['Kiosko', 'Periodo', 'Colaborador', 'Número de cuenta', 'Neto a pagar'];
+  const resFilas = resultado.colaboradores.map(c => [
+    kiosko, periodo, c.colaborador,
+    datosPersonalPago(c.colaborador).cuenta || '',
+    (c.neto === undefined || c.neto === null || c.neto === '' || isNaN(c.neto)) ? '' : Math.round(Number(c.neto))
+  ]);
+  const wsResumen = XLSX.utils.aoa_to_sheet([resEnc].concat(resFilas));
+  XLSX.utils.book_append_sheet(wb, wsResumen, 'Resumen');
+  const buf = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+  const blob = new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
   return URL.createObjectURL(blob);
 }
 
 // Convierte las filas guardadas de PlanillasDetalle (claves Title Case) al
-// formato camelCase que espera generarCSVPlanilla, para poder descargar el
+// formato camelCase que esperan construirTablaPlanilla/generarExcelPlanilla,
 // mismo Excel/CSV completo desde el Historial (quincenas ya calculadas).
 function detalleAResultadoCSV(detalle) {
   const pj = v => { try { const x = JSON.parse(v); return Array.isArray(x) ? x : []; } catch (e) { return []; } };
@@ -2978,11 +2996,11 @@ async function cargarDetalleControl(fila, kiosko, periodo) {
     CONTROL_DETALLE_CTX = { detalle, kiosko, periodo };
     const totalNeto = detalle.reduce((a, d) => a + (Number(d['Neto a pagar']) || 0), 0);
     if (!TODOS_PERSONAL.length) { try { await cargarDatosCompartidos(); } catch (e) {} }
-    const csvUrl = generarCSVPlanilla(kiosko, periodo, detalleAResultadoCSV(detalle));
+    const xlsxUrl = generarExcelPlanilla(kiosko, periodo, detalleAResultadoCSV(detalle));
     cuerpo.innerHTML = `
       <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px">
         <button class="btn-secondary" id="btn-control-pdf" onclick="descargarPDFControl()">Descargar PDF</button>
-        <a class="btn-secondary" href="${csvUrl}" download="Planilla_${kiosko}_${periodo}.csv" style="text-decoration:none;display:inline-block">Descargar Excel/CSV</a>
+        <a class="btn-secondary" href="${xlsxUrl}" download="Planilla_${kiosko}_${periodo}.xlsx" style="text-decoration:none;display:inline-block">Descargar Excel</a>
         ${fila['PDF URL'] ? `<a class="btn-secondary" href="${fila['PDF URL']}" target="_blank" style="text-decoration:none;display:inline-block">Ver PDF archivado ↗</a>` : ''}
       </div>
       ${renderResumenRubrosControl(detalle)}
