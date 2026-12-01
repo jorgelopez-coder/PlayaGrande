@@ -263,7 +263,7 @@ table.matriz tfoot td{background:var(--surface);font-weight:600;font-size:11.5px
 
   <div class="card">
     <p class="card-title">Periodo a repartir</p>
-    <p class="card-note">Elegí un kiosko arriba y el rango de fechas. Por cada día del periodo, el sistema trae la Venta Neta tal cual está registrada en Cierres, calcula el monto de servicio (Servicio = Venta Neta ÷ 1.1 × 10%; en <b>Catalinas</b> la base son las Ventas Netas de Square y el servicio es Ventas Netas ÷ 1.23 × 10%). Si un día <b>no tiene cierre de caja registrado</b>, la Venta Neta se toma de <b>Square</b> (Square Consolidado) y esa fecha se marca con la etiqueta «Square», suma los Tips ₡ pendientes de ese día que todavía no se pagaron por Control de Tips, y tilda por defecto a quienes tuvieron turno "Trabajo" ese día según Horarios, sobre el listado completo de colaboradores activos del kiosko — todo editable día por día (check/no check) antes de cerrar. Servicio y tips se reparten juntos, en partes iguales entre los tildados de cada fecha. Los días que ya quedaron incluidos en un reparto cerrado anterior aparecen bloqueados 🔒 (en gris, solo lectura, con lo que se asignó) para no pagarlos dos veces ni editarlos, y los tips incluidos acá se marcan como cubiertos para que no aparezcan también en Control de Tips.</p>
+    <p class="card-note">Elegí un kiosko arriba y el rango de fechas. Por cada día del periodo, el sistema trae la Venta Neta tal cual está registrada en Cierres, calcula el monto de servicio (Servicio = Venta Neta ÷ 1.1 × 10%; en <b>Playa Pelada</b> y <b>Nosara</b> esa misma Venta Neta se divide entre 1.23 en vez de 1.1; en <b>Catalinas</b> la base son las Ventas Netas de Square y el servicio es Ventas Netas ÷ 1.23 × 10%). Si un día <b>no tiene cierre de caja registrado</b>, la Venta Neta se toma de <b>Square</b> (Square Consolidado) y esa fecha se marca con la etiqueta «Square», suma los Tips ₡ pendientes de ese día que todavía no se pagaron por Control de Tips, y tilda por defecto a quienes tuvieron turno "Trabajo" ese día según Horarios, sobre el listado completo de colaboradores activos del kiosko — todo editable día por día (check/no check) antes de cerrar. Servicio y tips se reparten juntos, en partes iguales entre los tildados de cada fecha. Los días que ya quedaron incluidos en un reparto cerrado anterior aparecen bloqueados 🔒 (en gris, solo lectura, con lo que se asignó) para no pagarlos dos veces ni editarlos, y los tips incluidos acá se marcan como cubiertos para que no aparezcan también en Control de Tips.</p>
     <div class="field-row">
       <div class="field">
         <label for="sv-fecha-inicio">Fecha inicio <span class="req">*</span></label>
@@ -521,12 +521,18 @@ const SQUARE_VENTAS_KIOSKOS = {
 };
 function cfgVentasSquare(k) { return SQUARE_VENTAS_KIOSKOS[String(k || '').trim().toLowerCase()] || null; }
 function usaVentasSquare() { return !!cfgVentasSquare(kioskoActual); }
-function divisorServicio() { return usaVentasSquare() ? DIVISOR_VENTA_SQUARE : DIVISOR_VENTA_CON_SERVICIO; }
+// Kioskos que mantienen su fuente normal de ventas (Cierres, con respaldo de
+// Square Consolidado para dias sin cierre) pero calculan el 10% con el divisor
+// 1.23 en vez de 1.1 (decision de Jorge 2026-12-01 para Playa Pelada y Nosara,
+// para igualar la base de calculo de Catalinas SIN cambiarles la fuente).
+const KIOSKOS_DIVISOR_123 = new Set(['playa pelada', 'nosara']);
+function usaDivisor123() { return usaVentasSquare() || KIOSKOS_DIVISOR_123.has(normKiosko(kioskoActual)); }
+function divisorServicio() { return usaDivisor123() ? DIVISOR_VENTA_SQUARE : DIVISOR_VENTA_CON_SERVICIO; }
 function formulaServicioTxt(ventaNeta, monto, fuente) {
   const sq = fuente === 'square' ? ' · dato de Square (sin cierre registrado)' : '';
   return usaVentasSquare()
     ? `Venta Neta Square ${fmtCRC(ventaNeta)} ÷ ${DIVISOR_VENTA_SQUARE} × ${Math.round(PORCENTAJE_SERVICIO * 100)}% = ${fmtCRC(monto)}`
-    : `Venta Neta ${fmtCRC(ventaNeta)} ÷ ${DIVISOR_VENTA_CON_SERVICIO} × ${Math.round(PORCENTAJE_SERVICIO * 100)}% = ${fmtCRC(monto)}${sq}`;
+    : `Venta Neta ${fmtCRC(ventaNeta)} ÷ ${divisorServicio()} × ${Math.round(PORCENTAJE_SERVICIO * 100)}% = ${fmtCRC(monto)}${sq}`;
 }
 // Lee vía gviz Resumen_Cierre_Diario (Fecha, Location ID, Ventas Brutas,
 // Descuentos y Cortesías, Ventas Netas, ...) y devuelve fecha -> Ventas Netas
