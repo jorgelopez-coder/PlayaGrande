@@ -186,7 +186,8 @@ input.ajuste-inp{width:100%;min-width:0;margin-top:4px;font-size:11px;padding:3p
 .chip-oculto:hover{border-color:var(--green);color:var(--green)}
 .d-fecha{font-weight:600;color:var(--text);font-size:11.5px;text-transform:capitalize}
 .d-monto{font-family:var(--font-m);color:var(--amber);font-size:11.5px;font-weight:600}
-.src-sq{display:inline-block;font-family:var(--font-m);font-size:9px;font-weight:700;color:#0a7a4f;background:rgba(10,122,79,.12);border:1px solid rgba(10,122,79,.4);border-radius:4px;padding:0 4px;margin-left:3px;vertical-align:middle;letter-spacing:.3px}
+.src-sq{display:inline-block;font-family:var(--font-m);font-size:9px;font-weight:700;color:#0a7a4f;background:rgba(10,122,79,.12);border:1px solid rgba(10,122,79,.4);border-radius:4px;padding:0 4px;vertical-align:middle;letter-spacing:.3px}
+.src-sq-wrap{text-align:center;margin-top:3px;line-height:1}
 .d-sub{font-size:10px;color:var(--muted);font-weight:500}
 .d-alerta{color:var(--red)}
 td.celda{text-align:center;cursor:pointer;min-width:88px;user-select:none}
@@ -1079,8 +1080,9 @@ function renderDiasReparto() {
       return `<th class="col-dia bloq" title="Fecha incluida en un reparto cerrado${ids.size ? ' (#' + Array.from(ids).join(', #') + ')' : ''} — no se puede editar">
         <div class="d-fecha">${fechaCorta(d.fecha)}</div>
         <div class="d-monto">${fmtCRC(totArch)}</div>
+        ${d.fuente === 'square' ? '<div class="src-sq-wrap"><b class="src-sq">Square</b></div>' : ''}
         <div class="d-lock">🔒 Cerrado</div>
-        <div class="d-desg"><div>VN<span>${fmtCRC(d.ventaNeta)}${d.fuente === 'square' ? ' <b class="src-sq">Square</b>' : ''}</span></div><div>Estado<span>archivado</span></div></div>
+        <div class="d-desg"><div>VN<span>${fmtCRC(d.ventaNeta)}</span></div><div>Estado<span>archivado</span></div></div>
         <button type="button" class="btn-desbloq" title="Anular lo cerrado de esta fecha y volver a editarla (requiere código de administrador)" onclick="desbloquearFecha(${i}, this)">🔓 Desbloquear</button>
       </th>`;
     }
@@ -1096,8 +1098,9 @@ function renderDiasReparto() {
       <div class="col-click" title="Clic para marcar/desmarcar a todos este día" onclick="toggleColumna(${i})">
         <div class="d-fecha">${fechaCorta(d.fecha)}</div>
         <div class="d-monto">${fmtCRC(r.totalDia)}</div>${soloTips}${alerta}</div>
+      ${d.fuente === 'square' ? '<div class="src-sq-wrap"><b class="src-sq" title="Sin cierre registrado ese día — base tomada de Square">Square</b></div>' : ''}
       <div class="d-desg" title="${escHtml(tituloDesg)}">
-        <div>VN<span>${fmtCRC(d.ventaNeta)}${d.fuente === 'square' ? ' <b class="src-sq" title="Sin cierre registrado ese día — base tomada de Square">Square</b>' : ''}</span></div>
+        <div>VN<span>${fmtCRC(d.ventaNeta)}</span></div>
         <div>10%<span>${d.servicioCubierto ? 'repartido' : fmtCRC(d.montoServicio)}</span></div>
         <div>Tips<span>${fmtCRC(d.tipsMonto || 0)}</span></div>${ajLinea}
       </div>
