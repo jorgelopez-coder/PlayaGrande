@@ -186,6 +186,7 @@ input.ajuste-inp{width:100%;min-width:0;margin-top:4px;font-size:11px;padding:3p
 .chip-oculto:hover{border-color:var(--green);color:var(--green)}
 .d-fecha{font-weight:600;color:var(--text);font-size:11.5px;text-transform:capitalize}
 .d-monto{font-family:var(--font-m);color:var(--amber);font-size:11.5px;font-weight:600}
+.src-sq{display:inline-block;font-family:var(--font-m);font-size:9px;font-weight:700;color:#0a7a4f;background:rgba(10,122,79,.12);border:1px solid rgba(10,122,79,.4);border-radius:4px;padding:0 4px;margin-left:3px;vertical-align:middle;letter-spacing:.3px}
 .d-sub{font-size:10px;color:var(--muted);font-weight:500}
 .d-alerta{color:var(--red)}
 td.celda{text-align:center;cursor:pointer;min-width:88px;user-select:none}
@@ -261,7 +262,7 @@ table.matriz tfoot td{background:var(--surface);font-weight:600;font-size:11.5px
 
   <div class="card">
     <p class="card-title">Periodo a repartir</p>
-    <p class="card-note">Elegí un kiosko arriba y el rango de fechas. Por cada día del periodo, el sistema trae la Venta Neta tal cual está registrada en Cierres, calcula el monto de servicio (Servicio = Venta Neta ÷ 1.1 × 10%; en <b>Catalinas</b> la base son las Ventas Netas de Square y el servicio es Ventas Netas ÷ 1.23 × 10%), suma los Tips ₡ pendientes de ese día que todavía no se pagaron por Control de Tips, y tilda por defecto a quienes tuvieron turno "Trabajo" ese día según Horarios, sobre el listado completo de colaboradores activos del kiosko — todo editable día por día (check/no check) antes de cerrar. Servicio y tips se reparten juntos, en partes iguales entre los tildados de cada fecha. Los días que ya quedaron incluidos en un reparto cerrado anterior aparecen bloqueados 🔒 (en gris, solo lectura, con lo que se asignó) para no pagarlos dos veces ni editarlos, y los tips incluidos acá se marcan como cubiertos para que no aparezcan también en Control de Tips.</p>
+    <p class="card-note">Elegí un kiosko arriba y el rango de fechas. Por cada día del periodo, el sistema trae la Venta Neta tal cual está registrada en Cierres, calcula el monto de servicio (Servicio = Venta Neta ÷ 1.1 × 10%; en <b>Catalinas</b> la base son las Ventas Netas de Square y el servicio es Ventas Netas ÷ 1.23 × 10%). Si un día <b>no tiene cierre de caja registrado</b>, la Venta Neta se toma de <b>Square</b> (Square Consolidado) y esa fecha se marca con la etiqueta «Square», suma los Tips ₡ pendientes de ese día que todavía no se pagaron por Control de Tips, y tilda por defecto a quienes tuvieron turno "Trabajo" ese día según Horarios, sobre el listado completo de colaboradores activos del kiosko — todo editable día por día (check/no check) antes de cerrar. Servicio y tips se reparten juntos, en partes iguales entre los tildados de cada fecha. Los días que ya quedaron incluidos en un reparto cerrado anterior aparecen bloqueados 🔒 (en gris, solo lectura, con lo que se asignó) para no pagarlos dos veces ni editarlos, y los tips incluidos acá se marcan como cubiertos para que no aparezcan también en Control de Tips.</p>
     <div class="field-row">
       <div class="field">
         <label for="sv-fecha-inicio">Fecha inicio <span class="req">*</span></label>
@@ -520,10 +521,11 @@ const SQUARE_VENTAS_KIOSKOS = {
 function cfgVentasSquare(k) { return SQUARE_VENTAS_KIOSKOS[String(k || '').trim().toLowerCase()] || null; }
 function usaVentasSquare() { return !!cfgVentasSquare(kioskoActual); }
 function divisorServicio() { return usaVentasSquare() ? DIVISOR_VENTA_SQUARE : DIVISOR_VENTA_CON_SERVICIO; }
-function formulaServicioTxt(ventaNeta, monto) {
+function formulaServicioTxt(ventaNeta, monto, fuente) {
+  const sq = fuente === 'square' ? ' · dato de Square (sin cierre registrado)' : '';
   return usaVentasSquare()
     ? `Venta Neta Square ${fmtCRC(ventaNeta)} ÷ ${DIVISOR_VENTA_SQUARE} × ${Math.round(PORCENTAJE_SERVICIO * 100)}% = ${fmtCRC(monto)}`
-    : `Venta Neta ${fmtCRC(ventaNeta)} ÷ ${DIVISOR_VENTA_CON_SERVICIO} × ${Math.round(PORCENTAJE_SERVICIO * 100)}% = ${fmtCRC(monto)}`;
+    : `Venta Neta ${fmtCRC(ventaNeta)} ÷ ${DIVISOR_VENTA_CON_SERVICIO} × ${Math.round(PORCENTAJE_SERVICIO * 100)}% = ${fmtCRC(monto)}${sq}`;
 }
 // Lee vía gviz Resumen_Cierre_Diario (Fecha, Location ID, Ventas Brutas,
 // Descuentos y Cortesías, Ventas Netas, ...) y devuelve fecha -> Ventas Netas
@@ -556,6 +558,60 @@ async function obtenerVentasNetasSquarePorFecha(cfg, fi, ff) {
     const f = aISO(c[0]);
     if (!f || f < fi || f > ff) return;
     map.set(f, (map.get(f) || 0) + (Number(c[4] && c[4].v) || 0));
+  });
+  return map;
+}
+
+// ── RESPALDO SQUARE CONSOLIDADO (días sin cierre) ────────────
+// Square Consolidado - Kioskos: misma fuente que la tarjeta Ventas de
+// index.html (pestaña Resumen_Cierre_Diario: Fecha · Cuenta=kiosko · ... ·
+// Ventas Netas Reales). Se usa SOLO como respaldo del monto base del 10%
+// cuando un kiosko/día NO tiene cierre de caja registrado, para los kioskos
+// que normalmente leen de Cierres (Catalinas ya trae su base de Square).
+const SQUARE_CONSOLIDADO_SHEET_ID = '1aboleK5L_rVwCA4cZKLZrpm85O2_r93SdOc60fyj9PE';
+const SQUARE_CONSOLIDADO_RESUMEN_TAB = 'Resumen_Cierre_Diario';
+function normKiosko(s) {
+  return String(s || '').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ');
+}
+// Convierte una celda gviz de fecha a 'AAAA-MM-DD' (soporta c.f, c.v y Date()).
+function gvizFechaISO(c) {
+  if (!c) return '';
+  const f = String(c.f || '');
+  if (/^\d{4}-\d{2}-\d{2}/.test(f)) return f.slice(0, 10);
+  const v = String(c.v || '');
+  if (/^\d{4}-\d{2}-\d{2}/.test(v)) return v.slice(0, 10);
+  let m = v.match(/Date\((\d+),(\d+),(\d+)/);
+  if (m) return `${m[1]}-${String(+m[2] + 1).padStart(2, '0')}-${String(m[3]).padStart(2, '0')}`;
+  m = f.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+  if (m) return `${m[3]}-${String(+m[2]).padStart(2, '0')}-${String(+m[1]).padStart(2, '0')}`;
+  return '';
+}
+// Devuelve fecha -> Ventas Netas Reales del kiosko dentro del rango, desde el
+// Consolidado. Si falla o no encuentra columnas, devuelve Map vacío (el
+// cálculo sigue con lo que haya en Cierres; no rompe el reparto).
+async function obtenerVentasSquareConsolidadoPorFecha(kiosko, fi, ff) {
+  const map = new Map();
+  const kBuscado = normKiosko(kiosko);
+  const url = `https://docs.google.com/spreadsheets/d/${SQUARE_CONSOLIDADO_SHEET_ID}/gviz/tq?tqx=out:json&sheet=${encodeURIComponent(SQUARE_CONSOLIDADO_RESUMEN_TAB)}&headers=1&_=${Date.now()}`;
+  let json;
+  try {
+    const texto = await fetchConTimeout(url, { cache: 'no-store' }, 60000).then(r => r.text());
+    json = JSON.parse(texto.substring(texto.indexOf('{'), texto.lastIndexOf('}') + 1));
+  } catch (e) {
+    console.warn('Square Consolidado: no se pudo leer (respaldo sin cierre)', e);
+    return map;
+  }
+  const cols = ((json.table && json.table.cols) || []).map(c => String(c.label || '').trim());
+  const iF = cols.indexOf('Fecha'), iC = cols.indexOf('Cuenta');
+  let iV = cols.indexOf('Ventas Netas Reales');
+  if (iV < 0) iV = cols.indexOf('Ventas Netas');
+  if (iF < 0 || iC < 0 || iV < 0) { console.warn('Square Consolidado: columnas no encontradas', cols); return map; }
+  ((json.table && json.table.rows) || []).forEach(fila => {
+    const c = fila.c || [];
+    const f = gvizFechaISO(c[iF]);
+    if (!f || f < fi || f > ff) return;
+    if (normKiosko(c[iC] && c[iC].v) !== kBuscado) return;
+    map.set(f, (map.get(f) || 0) + (Number(c[iV] && c[iV].v) || 0));
   });
   return map;
 }
@@ -755,7 +811,7 @@ async function calcularReparto() {
   btn.disabled = true; const original = btn.textContent; btn.textContent = 'Calculando… (puede tardar hasta 1 min)';
   try {
     const cfgSq = cfgVentasSquare(kioskoActual);
-    const [rCierres, idsCubiertos, rHorarios, rPersonal, rDetalle, ventasSquare] = await Promise.all([
+    const [rCierres, idsCubiertos, rHorarios, rPersonal, rDetalle, ventasSquare, ventasSquareRespaldo] = await Promise.all([
       getJSONConReintento(SHEETS_URL + '?action=read'),
       incluirTips ? obtenerIdsTipsCubiertos() : Promise.resolve(new Set()),
       // Filtro del lado del servidor (kiosko + rango): mucho más liviano que
@@ -764,13 +820,34 @@ async function calcularReparto() {
       getJSONConReintento(APPS_SCRIPT_RRHH + '?modulo=horarios&kiosko=' + encodeURIComponent(kioskoActual) + '&desde=' + fi + '&hasta=' + ff),
       getJSONConReintento(APPS_SCRIPT_RRHH + '?modulo=personal'),
       getJSONConReintento(APPS_SCRIPT_RRHH + '?modulo=servicio_detalle'),
-      cfgSq ? obtenerVentasNetasSquarePorFecha(cfgSq, fi, ff) : Promise.resolve(null)
+      cfgSq ? obtenerVentasNetasSquarePorFecha(cfgSq, fi, ff) : Promise.resolve(null),
+      // Respaldo Square Consolidado para los días sin cierre (solo kioskos que
+      // leen de Cierres; Catalinas ya trae todo de Square).
+      cfgSq ? Promise.resolve(null) : obtenerVentasSquareConsolidadoPorFecha(kioskoActual, fi, ff)
     ]);
     const cierres = rCierres.records || [];
     cierresUltimos = cierres;
-    // Catalinas (y cualquier kiosko en SQUARE_VENTAS_KIOSKOS): base = Ventas
-    // Netas de Square. Resto: Total Ventas de Cierres.
-    const ventasPorFecha = ventasSquare || calcularVentasPorFechaSync(cierres, kioskoActual, fi, ff);
+    // Base del 10% por fecha + de dónde sale (cierre vs Square). Catalinas
+    // (SQUARE_VENTAS_KIOSKOS): todo de Square. Resto: Total Ventas de Cierres,
+    // y para las fechas SIN cierre registrado se usa como respaldo la Venta
+    // Neta de Square Consolidado (se marca la fecha como 'square').
+    const fuentePorFecha = new Map();
+    let ventasPorFecha;
+    if (ventasSquare) {
+      ventasPorFecha = ventasSquare;
+    } else {
+      const ventasCierres = calcularVentasPorFechaSync(cierres, kioskoActual, fi, ff);
+      const respaldoSq = ventasSquareRespaldo || new Map();
+      ventasPorFecha = new Map();
+      listaFechas(fi, ff).forEach(f => {
+        if (ventasCierres.has(f)) {
+          ventasPorFecha.set(f, ventasCierres.get(f));
+        } else if (respaldoSq.has(f)) {
+          ventasPorFecha.set(f, respaldoSq.get(f));
+          fuentePorFecha.set(f, 'square');
+        }
+      });
+    }
     const tipsPorFecha = incluirTips ? calcularTipsPendientesPorFecha(cierres, idsCubiertos, kioskoActual, fi, ff) : new Map();
 
     detalleTodos = rDetalle.registros || [];
@@ -899,9 +976,9 @@ async function calcularReparto() {
           fechasBloqueadas++;
           colaboradores.forEach(c => { c.recibe = false; c.sugerido = false; });
           return { fecha: f, ventaNeta, montoServicio: 0, tipsMonto: 0, tipsIds: [], colaboradores, servicioCubierto, ajuste: 0,
-                   bloqueado: true, archivado: archivadoPorFecha.get(f) || new Map() };
+                   bloqueado: true, fuente: fuentePorFecha.get(f) || 'cierre', archivado: archivadoPorFecha.get(f) || new Map() };
         }
-        return { fecha: f, ventaNeta, montoServicio, tipsMonto: tipsInfo.monto, tipsIds: tipsInfo.ids, colaboradores, servicioCubierto, ajuste: 0 };
+        return { fecha: f, ventaNeta, montoServicio, tipsMonto: tipsInfo.monto, tipsIds: tipsInfo.ids, colaboradores, servicioCubierto, ajuste: 0, fuente: fuentePorFecha.get(f) || 'cierre' };
       });
 
     renderDiasReparto();
@@ -1003,7 +1080,7 @@ function renderDiasReparto() {
         <div class="d-fecha">${fechaCorta(d.fecha)}</div>
         <div class="d-monto">${fmtCRC(totArch)}</div>
         <div class="d-lock">🔒 Cerrado</div>
-        <div class="d-desg"><div>VN<span>${fmtCRC(d.ventaNeta)}</span></div><div>Estado<span>archivado</span></div></div>
+        <div class="d-desg"><div>VN<span>${fmtCRC(d.ventaNeta)}${d.fuente === 'square' ? ' <b class="src-sq">Square</b>' : ''}</span></div><div>Estado<span>archivado</span></div></div>
         <button type="button" class="btn-desbloq" title="Anular lo cerrado de esta fecha y volver a editarla (requiere código de administrador)" onclick="desbloquearFecha(${i}, this)">🔓 Desbloquear</button>
       </th>`;
     }
@@ -1012,7 +1089,7 @@ function renderDiasReparto() {
     const aj = Number(d.ajuste) || 0;
     const calc = d.servicioCubierto
       ? `Servicio de esta fecha ya repartido antes`
-      : formulaServicioTxt(d.ventaNeta, d.montoServicio);
+      : formulaServicioTxt(d.ventaNeta, d.montoServicio, d.fuente);
     const tituloDesg = `${calc}\nTips pendientes: ${fmtCRC(d.tipsMonto || 0)}${aj ? `\nAjuste manual: ${aj > 0 ? '+' : ''}${fmtCRC(aj)}` : ''}\nTotal a distribuir: ${fmtCRC(r.totalDia)}`;
     const ajLinea = aj ? `<div>Ajuste<span class="${aj > 0 ? 'aj-pos' : 'aj-neg'}">${aj > 0 ? '+' : '−'}${fmtCRC(Math.abs(aj))}</span></div>` : '';
     return `<th class="col-dia">
@@ -1020,7 +1097,7 @@ function renderDiasReparto() {
         <div class="d-fecha">${fechaCorta(d.fecha)}</div>
         <div class="d-monto">${fmtCRC(r.totalDia)}</div>${soloTips}${alerta}</div>
       <div class="d-desg" title="${escHtml(tituloDesg)}">
-        <div>VN<span>${fmtCRC(d.ventaNeta)}</span></div>
+        <div>VN<span>${fmtCRC(d.ventaNeta)}${d.fuente === 'square' ? ' <b class="src-sq" title="Sin cierre registrado ese día — base tomada de Square">Square</b>' : ''}</span></div>
         <div>10%<span>${d.servicioCubierto ? 'repartido' : fmtCRC(d.montoServicio)}</span></div>
         <div>Tips<span>${fmtCRC(d.tipsMonto || 0)}</span></div>${ajLinea}
       </div>
@@ -1546,9 +1623,10 @@ function limpiarFormReparto() {
 function buildRepartoHtml(fi, ff, totalVentaNeta, totalServicio, totalTips, resumen) {
   const sm = simboloMon();
   const tc = tipoCambioResumen();
+  const hayDiasSquare = diasCalculados.some(d => !d.bloqueado && d.fuente === 'square');
   const filasDias = diasCalculados.filter(d => !d.bloqueado && repartoDia(d).montos.size).map(d => `<tr>
       <td style="padding:5px;border:1px solid #c8ddd0">${fechaLbl(d.fecha)}</td>
-      <td style="padding:5px;border:1px solid #c8ddd0;text-align:right">${fmtCRC(d.ventaNeta)}</td>
+      <td style="padding:5px;border:1px solid #c8ddd0;text-align:right">${fmtCRC(d.ventaNeta)}${d.fuente === 'square' ? ' <span style="font-size:9px;color:#0a7a4f">(Square)</span>' : ''}</td>
       <td style="padding:5px;border:1px solid #c8ddd0;text-align:right">${fmtCRC(d.montoServicio)}</td>
       <td style="padding:5px;border:1px solid #c8ddd0;text-align:right">${d.tipsMonto ? fmtCRC(d.tipsMonto) : '—'}</td>
       <td style="padding:5px;border:1px solid #c8ddd0;text-align:right">${Number(d.ajuste) ? (d.ajuste > 0 ? '+' : '−') + fmtCRC(Math.abs(d.ajuste)) : '—'}</td>
@@ -1573,6 +1651,7 @@ function buildRepartoHtml(fi, ff, totalVentaNeta, totalServicio, totalTips, resu
       <thead><tr style="background:#f2ede2"><th style="text-align:left;padding:5px;border:1px solid #c8ddd0">Fecha</th><th style="padding:5px;border:1px solid #c8ddd0">Venta Neta ${sm}</th><th style="padding:5px;border:1px solid #c8ddd0">Servicio ${sm}</th><th style="padding:5px;border:1px solid #c8ddd0">Tips ${sm}</th><th style="padding:5px;border:1px solid #c8ddd0">Ajuste ${sm}</th><th style="padding:5px;border:1px solid #c8ddd0">A distribuir ${sm}</th><th style="text-align:left;padding:5px;border:1px solid #c8ddd0">Colaboradores</th></tr></thead>
       <tbody>${filasDias}</tbody>
     </table>
+    ${hayDiasSquare ? '<p style="margin:-12px 0 20px;color:#5a8a6a;font-size:11px"><b>(Square)</b> = d\u00eda sin cierre de caja registrado; la Venta Neta se tom\u00f3 de Square Consolidado.</p>' : ''}
     <h3 style="margin-bottom:8px;font-size:14px">Resumen por colaborador (Servicio + Tips)</h3>
     <table style="width:100%;border-collapse:collapse;font-size:12px">
       <thead><tr style="background:#f2ede2"><th style="text-align:left;padding:5px;border:1px solid #c8ddd0">Colaborador</th><th style="text-align:left;padding:5px;border:1px solid #c8ddd0">Puesto</th><th style="text-align:left;padding:5px;border:1px solid #c8ddd0">Cuenta</th><th style="padding:5px;border:1px solid #c8ddd0">Días</th><th style="padding:5px;border:1px solid #c8ddd0">10% ${sm}</th><th style="padding:5px;border:1px solid #c8ddd0">Tips ${sm}</th><th style="padding:5px;border:1px solid #c8ddd0">Total ${sm}</th>${tc ? '<th style="padding:5px;border:1px solid #c8ddd0">Total ₡ (TC ' + tc.toLocaleString('es-CR') + ')</th>' : ''}<th style="padding:5px;border:1px solid #c8ddd0;text-align:left">Firma</th></tr></thead>
