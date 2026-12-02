@@ -145,6 +145,9 @@ tr:last-child td{border-bottom:none}
 .spinner{display:inline-block;width:14px;height:14px;border:2px solid var(--border);border-top-color:var(--green);border-radius:50%;animation:spin .7s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
 
+.rep-presets{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.rep-presets .btn-mini.active{border-color:var(--green);color:var(--green);background:var(--green-bg)}
+.tr-total td{font-weight:700;background:var(--surface);border-top:2px solid var(--border-h)}
 @media(max-width:700px){
   header{padding:0 1rem}main{padding:1.5rem 1rem 3rem}
   .kiosko-bar{padding:.65rem 1rem}
@@ -174,6 +177,7 @@ tr:last-child td{border-bottom:none}
 <div class="tabs">
   <button class="tab-btn active" onclick="showTab('pendientes',this)">Pendientes de pago</button>
   <button class="tab-btn" onclick="showTab('historial',this)">Historial de pagos</button>
+  <button class="tab-btn" onclick="showTab('reportes',this)">Reportes</button>
 </div>
 
 <main>
@@ -246,6 +250,54 @@ tr:last-child td{border-bottom:none}
   <div class="card" style="padding-bottom:.5rem">
     <p class="card-title" style="margin-bottom:.75rem">Pagos de tips registrados — <span id="historial-kiosko-lbl"></span></p>
     <div id="hist-lista"><div class="empty-state">Cargando…</div></div>
+  </div>
+</div>
+
+<!-- ── TAB REPORTES ── -->
+<div class="page" id="tab-reportes">
+  <div class="card">
+    <p class="card-title">Totales por rango de fechas y kiosko — <span id="rep-kiosko-lbl"></span></p>
+    <div class="field-row">
+      <div class="field">
+        <label for="rep-desde">Desde</label>
+        <input type="date" id="rep-desde" onchange="alCambiarRango()"/>
+      </div>
+      <div class="field">
+        <label for="rep-hasta">Hasta</label>
+        <input type="date" id="rep-hasta" onchange="alCambiarRango()"/>
+      </div>
+    </div>
+    <div class="rep-presets">
+      <button class="btn-mini" onclick="setRangoPreset('mes',this)">Este mes</button>
+      <button class="btn-mini" onclick="setRangoPreset('mespasado',this)">Mes pasado</button>
+      <button class="btn-mini" onclick="setRangoPreset('anio',this)">Este año</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <p class="card-title">Resumen del período</p>
+    <div class="kpi-pendiente-grid">
+      <div class="kpi-box"><div class="kpi-val" id="rep-kpi-total">₡0</div><div class="kpi-lbl">Tips cobrados en el período</div></div>
+      <div class="kpi-box"><div class="kpi-val" id="rep-kpi-pagado">₡0</div><div class="kpi-lbl">Ya pagados a colaboradores</div></div>
+      <div class="kpi-box"><div class="kpi-val" id="rep-kpi-pend">₡0</div><div class="kpi-lbl">Pendientes de pago</div></div>
+      <div class="kpi-box"><div class="kpi-val" id="rep-kpi-cierres">0</div><div class="kpi-lbl">Cierres con tips</div></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <p class="card-title">Desglose por kiosko</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr>
+          <th>Kiosko</th>
+          <th style="text-align:right">Tips cobrados</th>
+          <th style="text-align:right">Pagados</th>
+          <th style="text-align:right">Pendientes</th>
+          <th style="text-align:right">Cierres</th>
+        </tr></thead>
+        <tbody id="rep-tabla-body"><tr><td colspan="5" class="empty"><span class="spinner"></span></td></tr></tbody>
+      </table>
+    </div>
   </div>
 </div>
 
@@ -365,6 +417,8 @@ function actualizarLabels() {
   const lbl = kioskoActual || 'Todos los kioskos';
   document.getElementById('pend-kiosko-lbl').textContent = lbl;
   document.getElementById('historial-kiosko-lbl').textContent = lbl;
+  const repLbl = document.getElementById('rep-kiosko-lbl');
+  if (repLbl) repLbl.textContent = lbl;
 }
 
 function alCambiarKiosko() {
@@ -440,6 +494,7 @@ function recalcularYRenderizar() {
   renderKpiPendiente();
   renderPendientes();
   renderHistorial();
+  renderReportes();
   actualizarSeleccion();
 }
 
@@ -580,7 +635,114 @@ function renderDetallePago(p) {
   `;
 }
 
-// ── TABS ──────────────────────────────────────────────────────────
+// ── TAB 3: REPORTES ──────────────────────────────────
+// Reporte de totales de tips por rango de fechas y kiosko. Fuente = los
+// mismos cierres (cada cierre con Tips>0 es un tip cobrado, con su fecha y
+// kiosko); los pagos (tipsPagosRaw) solo se usan para separar lo ya pagado
+// de lo pendiente. Respeta el filtro de kiosko de arriba y, en "Todos",
+// los kioskos permitidos por el rol.
+const isoDe = d => d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+
+function setRangoPreset(preset, el) {
+  const y = hoy.getFullYear(), m = hoy.getMonth();
+  let desde, hasta;
+  if (preset === 'mes')          { desde = `${y}-${String(m+1).padStart(2,'0')}-01`; hasta = hoyISO; }
+  else if (preset === 'mespasado'){ desde = isoDe(new Date(y, m-1, 1)); hasta = isoDe(new Date(y, m, 0)); }
+  else                           { desde = `${y}-01-01`; hasta = hoyISO; }
+  document.getElementById('rep-desde').value = desde;
+  document.getElementById('rep-hasta').value = hasta;
+  document.querySelectorAll('.rep-presets .btn-mini').forEach(b => b.classList.remove('active'));
+  if (el) el.classList.add('active');
+  renderReportes();
+}
+
+function alCambiarRango() {
+  document.querySelectorAll('.rep-presets .btn-mini').forEach(b => b.classList.remove('active'));
+  renderReportes();
+}
+
+// Nombre canónico del kiosko (tal como viene de Configuración) a partir del
+// valor crudo del cierre, que a veces trae otra capitalización.
+function nombreKiosko(raw) {
+  const n = normKiosko(raw);
+  const canon = KIOSKOS.find(k => normKiosko(k) === n);
+  return canon || raw || '—';
+}
+
+function renderReportes() {
+  const desde = document.getElementById('rep-desde').value;
+  const hasta = document.getElementById('rep-hasta').value;
+  const body  = document.getElementById('rep-tabla-body');
+  if (!body) return;
+
+  if (!desde || !hasta || desde > hasta) {
+    body.innerHTML = '<tr><td colspan="5" class="empty">Eleg\u00ed un rango v\u00e1lido (Desde debe ser menor o igual que Hasta).</td></tr>';
+    ['rep-kpi-total','rep-kpi-pagado','rep-kpi-pend'].forEach(id => document.getElementById(id).textContent = '₡0');
+    document.getElementById('rep-kpi-cierres').textContent = '0';
+    return;
+  }
+
+  // IDs de cierres ya cubiertos por algún pago (todos los kioskos).
+  const idsPagados = new Set();
+  tipsPagosRaw.forEach(r => {
+    let ids = [];
+    try { ids = JSON.parse(r[4] || '[]'); } catch(e) { ids = []; }
+    if (Array.isArray(ids)) ids.forEach(id => idsPagados.add(String(id)));
+  });
+
+  // En "Todos", si el rol está restringido, limitar a sus kioskos permitidos.
+  const permitidos = (PORTAL_SESION && PORTAL_SESION.kioskos && PORTAL_SESION.kioskos !== 'todos')
+    ? new Set(PORTAL_SESION.kioskos.map(normKiosko)) : null;
+
+  const grupos = {};
+  cierresRaw
+    .filter(r => (+r[COL_TIPS] || 0) > 0)
+    .forEach(r => {
+      const fecha = soloFecha(r[COL_FECHA]);
+      if (fecha < desde || fecha > hasta) return;
+      const kioskoRaw = r[COL_KIOSKO] || '';
+      const key = normKiosko(kioskoRaw);
+      if (kioskoActual && key !== normKiosko(kioskoActual)) return;
+      if (!kioskoActual && permitidos && !permitidos.has(key)) return;
+      if (!grupos[key]) grupos[key] = { nombre: nombreKiosko(kioskoRaw), total:0, pagado:0, pendiente:0, cierres:0 };
+      const monto = +r[COL_TIPS] || 0;
+      grupos[key].total   += monto;
+      grupos[key].cierres += 1;
+      if (idsPagados.has(String(r[COL_ID]))) grupos[key].pagado += monto; else grupos[key].pendiente += monto;
+    });
+
+  const filas = Object.values(grupos).sort((a,b) => b.total - a.total);
+  const tot = filas.reduce((s,g) => ({
+    total:s.total+g.total, pagado:s.pagado+g.pagado, pendiente:s.pendiente+g.pendiente, cierres:s.cierres+g.cierres
+  }), { total:0, pagado:0, pendiente:0, cierres:0 });
+
+  document.getElementById('rep-kpi-total').textContent   = fmtCRC(tot.total);
+  document.getElementById('rep-kpi-pagado').textContent  = fmtCRC(tot.pagado);
+  document.getElementById('rep-kpi-pend').textContent    = fmtCRC(tot.pendiente);
+  document.getElementById('rep-kpi-cierres').textContent = tot.cierres;
+
+  if (!filas.length) {
+    body.innerHTML = '<tr><td colspan="5" class="empty">No hay tips en el per\u00edodo seleccionado.</td></tr>';
+    return;
+  }
+
+  body.innerHTML = filas.map(g => `<tr>
+      <td><span class="kiosko-tag">${g.nombre}</span></td>
+      <td class="num">${fmtCRC(g.total)}</td>
+      <td class="num">${fmtCRC(g.pagado)}</td>
+      <td class="num">${fmtCRC(g.pendiente)}</td>
+      <td class="num">${g.cierres}</td>
+    </tr>`).join('')
+    + (filas.length > 1 ? `<tr class="tr-total">
+      <td>Total</td>
+      <td class="num">${fmtCRC(tot.total)}</td>
+      <td class="num">${fmtCRC(tot.pagado)}</td>
+      <td class="num">${fmtCRC(tot.pendiente)}</td>
+      <td class="num">${tot.cierres}</td>
+    </tr>` : '');
+}
+
+// ── TABS ────────────────────────────────────────
 function showTab(tab, el) {
   document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
   document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
@@ -602,6 +764,10 @@ function showToast(msg, type='success') {
 
 // ── INIT ──────────────────────────────────────────────────────────
 document.getElementById('tips-fecha-pago').value = hoyISO;
+// Rango por defecto del reporte: este mes (del 1 a hoy).
+document.getElementById('rep-desde').value = hoy.getFullYear()+'-'+String(hoy.getMonth()+1).padStart(2,'0')+'-01';
+document.getElementById('rep-hasta').value = hoyISO;
+(document.querySelector('.rep-presets .btn-mini') || {}).className && document.querySelector('.rep-presets .btn-mini').classList.add('active');
 cargarKioskos().then(cargarDatos);
 </script>
 </body>
