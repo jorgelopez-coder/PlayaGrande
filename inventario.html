@@ -393,7 +393,8 @@ function gvizLoad(sheetId, hoja, expectedCol) {
     var url   = 'https://docs.google.com/spreadsheets/d/' + sheetId
               + '/gviz/tq?tqx=responseHandler:' + cb
               + '&sheet=' + encodeURIComponent(hoja)
-              + '&headers=1';
+              + '&headers=1'
+              + '&_=' + Date.now();  // cache-buster: gviz cachea ~min; sin esto un cambio de precio en el Maestro no se refleja al instante
     var timer = setTimeout(function() { cleanup(); resolve([]); }, 15000);
     function cleanup() {
       clearTimeout(timer);
@@ -801,9 +802,34 @@ function subioSinCompra(p){
   const abierto = parseFloat(linea.abierto)||0;
   const antCompletos = parseFloat(ta.completos)||0;
   const antEnUso     = parseFloat(ta.enUso)||0;
-  const subeCompletos = cerrado > antCompletos;                                   // enteros: estricto
-  const subeEnUso     = (abierto > antEnUso * 1.02) && (abierto - antEnUso > 1);  // tolerancia
-  return subeCompletos || subeEnUso;
+  // Unidades selladas/completas: aparecer MÁS sin haber comprado es imposible
+  // (vale para ambos tipos de producto) → señal válida.
+  if (cerrado > antCompletos + 1e-9) return true;
+
+  const PISO_ML = 100; // ml de ruido de pesaje tolerado en 'en uso' (productos de peso)
+  if (p.tipoControl === 'peso'){
+    const ml = parseFloat(p.contenidoMl)||0;
+    if (ml > 0){
+      // Comparar el TOTAL en ml (sellado convertido a ml + abierto), NO cada
+      // cubeta por separado: abrir una botella que YA se tenía mueve volumen de
+      // 'completos' a 'en uso' sin ser una subida real de inventario.
+      const totalNow = cerrado*ml + abierto;
+      const totalAnt = antCompletos*ml + antEnUso;
+      return (totalNow > totalAnt*1.02) && (totalNow - totalAnt > ml*0.10);
+    }
+    // Peso por categoría sin 'Contenido Envase (ml)' en la ficha (ej. Guaro
+    // Cacique): no se puede netear la apertura de botellas. Si las selladas
+    // bajaron, la subida del 'en uso' queda explicada por una botella abierta
+    // → no alertar. Solo alertar si NO bajaron y el 'en uso' subió de verdad.
+    if (cerrado < antCompletos - 1e-9) return false;
+    return (abierto > antEnUso*1.02) && (abierto - antEnUso > PISO_ML);
+  }
+
+  // Unitario: comparar el TOTAL (completos + en uso) para no marcar como subida
+  // el simple paso de una unidad de 'completo' a 'en uso'.
+  const totalNow = cerrado + abierto;
+  const totalAnt = antCompletos + antEnUso;
+  return (totalNow > totalAnt*1.02) && (totalNow - totalAnt > 1);
 }
 // Listas para el panel de acceso rápido
 function productosCompradoSinContar(){
