@@ -410,10 +410,20 @@ table.matriz tfoot td{background:var(--surface);font-weight:600;font-size:11.5px
 <div class="page" id="tab-colaborador">
   <div class="card">
     <p class="card-title">Histórico de pagos por colaborador</p>
-    <p class="card-note">Elegí un colaborador para ver todos los repartos de Servicio 10% (y tips) que se le asignaron: fecha, kiosko, periodo, el monto que le tocó y el estado de pago. Incluye todos los kioskos donde haya participado. Opcionalmente filtrá por rango de fechas y kiosko.</p>
+    <p class="card-note">Marcá uno o varios colaboradores para ver todos los repartos de Servicio 10% (y tips) que se les asignaron, agrupados por periodo: kiosko, rango del periodo, las fechas, el monto que le tocó a cada uno y el estado de pago. Incluye todos los kioskos donde haya participado. Opcionalmente filtrá por rango de fechas y kiosko.</p>
+    <div class="field">
+      <label>Colaboradores</label>
+      <input type="text" id="col-buscar" placeholder="Buscar colaborador…" oninput="filtrarListaColaboradores()" style="width:100%;margin-bottom:6px"/>
+      <div class="toolbar" style="margin-bottom:6px">
+        <button type="button" class="btn-mini" onclick="marcarColabs(true)">Marcar visibles</button>
+        <button type="button" class="btn-mini" onclick="marcarColabs(false)">Limpiar</button>
+        <span id="col-sel-count" style="font-size:12px;color:var(--muted);align-self:center"></span>
+      </div>
+      <div id="col-lista" style="max-height:220px;overflow:auto;border:1px solid var(--border);border-radius:10px;padding:8px"></div>
+    </div>
     <div class="field-row">
-      <div class="field"><label for="col-select">Colaborador</label><select id="col-select" onchange="renderPorColaborador()"><option value="">— Elegí un colaborador —</option></select></div>
       <div class="field"><label for="col-kiosko">Kiosko</label><select id="col-kiosko" onchange="renderPorColaborador()"><option value="">Todos</option></select></div>
+      <div class="field"></div>
     </div>
     <div class="field-row">
       <div class="field"><label for="col-fecha-inicio">Desde (opcional)</label><input type="date" id="col-fecha-inicio" onchange="renderPorColaborador()"/></div>
@@ -423,6 +433,14 @@ table.matriz tfoot td{background:var(--surface);font-weight:600;font-size:11.5px
 
   <div id="col-resultado" style="display:none">
     <div class="card">
+      <div class="toolbar" style="justify-content:space-between;align-items:center;margin-bottom:1rem">
+        <span class="card-title" id="col-sel-lbl" style="margin:0"></span>
+        <span style="display:flex;gap:8px">
+          <button type="button" class="btn-mini" onclick="descargarPDFColaborador(this)">Descargar PDF ⬇</button>
+          <button type="button" class="btn-mini" onclick="imprimirPDFColaborador(this)">Imprimir 🖨</button>
+        </span>
+      </div>
+      <p style="font-size:11px;color:var(--muted);margin:-.5rem 0 .75rem">Totales combinados de la selección:</p>
       <div class="kpi-pendiente-grid">
         <div class="kpi-box"><div class="kpi-val" id="kpi-col-total">₡0</div><div class="kpi-lbl">Total recibido</div></div>
         <div class="kpi-box"><div class="kpi-val" id="kpi-col-servicio">₡0</div><div class="kpi-lbl">10% servicio</div></div>
@@ -432,27 +450,9 @@ table.matriz tfoot td{background:var(--surface);font-weight:600;font-size:11.5px
       <div class="resumen-row" style="margin-top:.75rem"><span>Días repartidos</span><span id="col-dias">0</span></div>
       <div class="resumen-row"><span>Periodos</span><span id="col-periodos">0</span></div>
     </div>
-    <div class="card">
-      <p class="card-title" style="margin-bottom:.75rem">Detalle — <span id="col-nombre-lbl"></span></p>
-      <div class="toolbar" style="justify-content:flex-end">
-        <button class="btn-mini" onclick="descargarPDFColaborador(this)">Descargar PDF ⬇</button>
-        <button class="btn-mini" onclick="imprimirPDFColaborador(this)">Imprimir 🖨</button>
-      </div>
-      <div class="table-wrap">
-        <table>
-          <thead><tr>
-            <th>Fecha</th><th>Kiosko</th><th>Periodo</th>
-            <th style="text-align:right">10% <span class="sv-mon">₡</span></th>
-            <th style="text-align:right">Tips <span class="sv-mon">₡</span></th>
-            <th style="text-align:right">Total <span class="sv-mon">₡</span></th>
-            <th>Estado</th><th>Fecha de pago</th><th>Referencia</th>
-          </tr></thead>
-          <tbody id="col-tabla-body"></tbody>
-        </table>
-      </div>
-    </div>
+    <div id="col-secciones"></div>
   </div>
-  <div id="col-vacio" class="empty-state">Elegí un colaborador para ver su histórico.</div>
+  <div id="col-vacio" class="empty-state">Elegí uno o más colaboradores para ver su histórico.</div>
 </div>
 
 <!-- ── TAB 4: CONTROL DE FECHAS ── -->
@@ -2157,24 +2157,26 @@ function renderDetalleReparto(detalleReparto) {
   return `<div class="hist-detail-title">Resumen por colaborador</div>${filas}`;
 }
 
-// ── TAB: POR COLABORADOR ─────────────────────────────
-// Histórico de todo lo que un colaborador recibió del Servicio 10% (y tips),
-// a partir de lo archivado en ServicioRepartoDetalle (detalleTodos) cruzado
-// con el maestro ServicioRepartos (repartosTodos) para el rótulo de periodo
-// y el estado Anulado. No depende del kiosko elegido arriba: trae todos los
-// kioskos donde la persona haya participado (con filtro propio opcional).
-let colFilasActual = [];      // filas visibles (para el PDF)
-let colResumenActual = null;  // totales + nombre (para el PDF)
+// ── TAB: POR COLABORADOR ──────────────────────────────────────────
+// Histórico de lo que uno o varios colaboradores recibieron del Servicio
+// 10% (y tips), a partir de lo archivado en ServicioRepartoDetalle
+// (detalleTodos) cruzado con el maestro ServicioRepartos (repartosTodos)
+// para el rótulo de periodo y el estado Anulado. No depende del kiosko
+// elegido arriba: trae todos los kioskos donde la persona participó, con
+// filtro propio opcional. El detalle se agrupa POR PERIODO (el rango se
+// muestra una sola vez como encabezado) para no repetir las fechas.
+let colFilasActual = [];      // filas visibles aplanadas (para el PDF/totales)
+let colResumenActual = null;  // { secciones:[...], totales..., kFiltro, fi, ff }
 
 function poblarSelectColaboradores() {
-  const sel = document.getElementById('col-select');
-  if (!sel) return;
-  const previo = sel.value;
+  const cont = document.getElementById('col-lista');
+  if (!cont) return;
+  const marcados = new Set(colaboradoresSeleccionados());
   const nombres = Array.from(new Set(detalleTodos.map(d => String(d['Colaborador'] || '').trim()).filter(Boolean)))
     .sort((a, b) => a.localeCompare(b, 'es'));
-  sel.innerHTML = '<option value="">— Elegí un colaborador —</option>' +
-    nombres.map(n => `<option value="${escHtml(n)}">${escHtml(n)}</option>`).join('');
-  if (previo && nombres.includes(previo)) sel.value = previo;
+  cont.innerHTML = nombres.length
+    ? nombres.map(n => `<label class="col-check" style="display:flex;align-items:center;gap:8px;padding:4px 2px;font-size:13px;cursor:pointer"><input type="checkbox" value="${escHtml(n)}" ${marcados.has(n) ? 'checked' : ''} onchange="renderPorColaborador()"> <span>${escHtml(n)}</span></label>`).join('')
+    : '<div style="color:var(--subtle);font-size:13px">Sin colaboradores con repartos todavía.</div>';
   const selK = document.getElementById('col-kiosko');
   if (selK) {
     const prevK = selK.value;
@@ -2183,6 +2185,33 @@ function poblarSelectColaboradores() {
     selK.innerHTML = '<option value="">Todos</option>' + ks.map(k => `<option value="${escHtml(k)}">${escHtml(k)}</option>`).join('');
     if (prevK && ks.includes(prevK)) selK.value = prevK;
   }
+  filtrarListaColaboradores();
+  actualizarContadorColabs();
+}
+
+function colaboradoresSeleccionados() {
+  return Array.from(document.querySelectorAll('#col-lista input[type=checkbox]:checked')).map(c => c.value);
+}
+
+// Marca/limpia solo las filas VISIBLES (respeta el filtro de búsqueda).
+function marcarColabs(todos) {
+  document.querySelectorAll('#col-lista .col-check').forEach(l => {
+    if (l.style.display !== 'none') l.querySelector('input').checked = todos;
+  });
+  renderPorColaborador();
+}
+
+function filtrarListaColaboradores() {
+  const q = (document.getElementById('col-buscar').value || '').trim().toLowerCase();
+  document.querySelectorAll('#col-lista .col-check').forEach(l => {
+    l.style.display = (!q || l.textContent.trim().toLowerCase().includes(q)) ? 'flex' : 'none';
+  });
+}
+
+function actualizarContadorColabs() {
+  const n = colaboradoresSeleccionados().length;
+  const el = document.getElementById('col-sel-count');
+  if (el) el.textContent = n ? n + ' seleccionado' + (n === 1 ? '' : 's') : '';
 }
 
 // Rótulo del periodo (fecha inicio – fin) de un reparto, y si está anulado.
@@ -2196,130 +2225,183 @@ function periodoReparto(idReparto) {
 }
 
 function renderPorColaborador() {
-  const selN = document.getElementById('col-select');
-  if (!selN) return;
-  const nombre = selN.value;
+  actualizarContadorColabs();
+  const seleccion = colaboradoresSeleccionados();
   const kFiltro = document.getElementById('col-kiosko').value;
   const fi = document.getElementById('col-fecha-inicio').value;
   const ff = document.getElementById('col-fecha-fin').value;
   const vacio = document.getElementById('col-vacio');
   const res = document.getElementById('col-resultado');
 
-  if (!nombre) {
+  if (!seleccion.length) {
     vacio.style.display = 'block';
-    vacio.textContent = 'Elegí un colaborador para ver su histórico.';
+    vacio.textContent = 'Elegí uno o más colaboradores para ver su histórico.';
     res.style.display = 'none';
     colFilasActual = []; colResumenActual = null;
     return;
   }
 
-  const nom = nombre.trim().toLowerCase();
-  const filas = detalleTodos
-    .filter(d => String(d['Colaborador'] || '').trim().toLowerCase() === nom)
+  const setSel = new Set(seleccion.map(n => n.trim().toLowerCase()));
+  const todas = detalleTodos
+    .filter(d => setSel.has(String(d['Colaborador'] || '').trim().toLowerCase()))
     .filter(d => !kFiltro || mismoKiosko(d['Kiosko'], kFiltro))
     .filter(d => { const f = soloFecha(d['Fecha']); return (!fi || f >= fi) && (!ff || f <= ff); })
     .map(d => {
       const per = periodoReparto(d['ID Reparto']);
       return {
-        fecha: soloFecha(d['Fecha']), kiosko: d['Kiosko'] || '', puesto: d['Puesto'] || '',
-        periodo: per.lbl, anulado: per.anulado,
-        servicio: Number(d['Monto Servicio ₡']) || 0, tips: Number(d['Monto Tips ₡']) || 0,
-        monto: Number(d['Monto ₡']) || 0,
+        idReparto: String(d['ID Reparto'] || ''), colaborador: String(d['Colaborador'] || '').trim(),
+        puesto: d['Puesto'] || '', kiosko: d['Kiosko'] || '', periodo: per.lbl, anulado: per.anulado,
+        fecha: soloFecha(d['Fecha']),
+        servicio: Number(d['Monto Servicio ₡']) || 0, tips: Number(d['Monto Tips ₡']) || 0, monto: Number(d['Monto ₡']) || 0,
         pagado: esPagado(d), fechaPago: soloFecha(d['Fecha pago']), ref: String(d['Referencia pago'] || '')
       };
-    })
-    .sort((a, b) => b.fecha.localeCompare(a.fecha) || String(a.kiosko).localeCompare(b.kiosko));
+    });
 
-  if (!filas.length) {
+  if (!todas.length) {
     vacio.style.display = 'block';
-    vacio.textContent = 'Sin repartos para ' + nombre + (kFiltro ? ' en ' + kFiltro : '') + ((fi || ff) ? ' en ese rango de fechas' : '') + '.';
+    vacio.textContent = 'Sin repartos para la selección' + (kFiltro ? ' en ' + kFiltro : '') + ((fi || ff) ? ' en ese rango de fechas' : '') + '.';
     res.style.display = 'none';
     colFilasActual = []; colResumenActual = null;
     return;
   }
 
-  const totServicio = filas.reduce((s, f) => s + f.servicio, 0);
-  const totTips = filas.reduce((s, f) => s + f.tips, 0);
-  const totMonto = filas.reduce((s, f) => s + f.monto, 0);
-  const pend = filas.filter(f => !f.pagado && !f.anulado).reduce((s, f) => s + f.monto, 0);
-  const periodos = new Set(filas.map(f => f.periodo)).size;
-  const puesto = (filas.find(f => f.puesto) || {}).puesto || '';
+  const tS = todas.reduce((s, f) => s + f.servicio, 0);
+  const tT = todas.reduce((s, f) => s + f.tips, 0);
+  const tM = todas.reduce((s, f) => s + f.monto, 0);
+  const pend = todas.filter(f => !f.pagado && !f.anulado).reduce((s, f) => s + f.monto, 0);
+  const periodosAll = new Set(todas.map(f => f.idReparto)).size;
 
-  document.getElementById('kpi-col-total').textContent = fmtCRC(totMonto);
-  document.getElementById('kpi-col-servicio').textContent = fmtCRC(totServicio);
-  document.getElementById('kpi-col-tips').textContent = fmtCRC(totTips);
+  document.getElementById('kpi-col-total').textContent = fmtCRC(tM);
+  document.getElementById('kpi-col-servicio').textContent = fmtCRC(tS);
+  document.getElementById('kpi-col-tips').textContent = fmtCRC(tT);
   document.getElementById('kpi-col-pend').textContent = fmtCRC(pend);
-  document.getElementById('col-dias').textContent = filas.length;
-  document.getElementById('col-periodos').textContent = periodos;
-  document.getElementById('col-nombre-lbl').textContent = nombre + (puesto ? ' · ' + puesto : '');
+  document.getElementById('col-dias').textContent = todas.length;
+  document.getElementById('col-periodos').textContent = periodosAll;
 
-  document.getElementById('col-tabla-body').innerHTML = filas.map(f => {
-    const estado = f.anulado ? '<span class="badge b-pend">Anulado</span>'
-      : f.pagado ? '<span class="badge b-ok">Pagado</span>'
-      : '<span class="badge b-pend">Pendiente</span>';
-    return `<tr>
-      <td>${fechaLbl(f.fecha)}</td><td>${escHtml(f.kiosko)}</td><td style="font-size:12px">${escHtml(f.periodo)}</td>
-      <td style="text-align:right" class="mono">${fmtCRC(f.servicio)}</td>
-      <td style="text-align:right" class="mono">${f.tips ? fmtCRC(f.tips) : '—'}</td>
-      <td style="text-align:right" class="mono">${fmtCRC(f.monto)}</td>
-      <td>${estado}</td>
-      <td>${f.fechaPago ? fechaLbl(f.fechaPago) : '—'}</td>
-      <td style="font-size:12px">${escHtml(f.ref) || '—'}</td>
-    </tr>`;
+  const porColab = new Map();
+  todas.forEach(f => { if (!porColab.has(f.colaborador)) porColab.set(f.colaborador, []); porColab.get(f.colaborador).push(f); });
+  const nombresOrden = Array.from(porColab.keys()).sort((a, b) => a.localeCompare(b, 'es'));
+  document.getElementById('col-sel-lbl').textContent = nombresOrden.length === 1 ? nombresOrden[0] : nombresOrden.length + ' colaboradores';
+
+  const seccionesData = [];
+  const html = nombresOrden.map(nombre => {
+    const filas = porColab.get(nombre);
+    const puesto = (filas.find(f => f.puesto) || {}).puesto || '';
+    const sS = filas.reduce((s, f) => s + f.servicio, 0);
+    const sT = filas.reduce((s, f) => s + f.tips, 0);
+    const sM = filas.reduce((s, f) => s + f.monto, 0);
+    const sP = filas.filter(f => !f.pagado && !f.anulado).reduce((s, f) => s + f.monto, 0);
+    seccionesData.push({ nombre, puesto, filas, sS, sT, sM, sP });
+    return renderSeccionColaborador(nombre, puesto, filas, sS, sT, sM, sP);
   }).join('');
+  document.getElementById('col-secciones').innerHTML = html;
 
   vacio.style.display = 'none';
   res.style.display = 'block';
-  colFilasActual = filas;
-  colResumenActual = { nombre, puesto, totServicio, totTips, totMonto, pend, dias: filas.length, periodos, kFiltro, fi, ff };
+  colFilasActual = todas;
+  colResumenActual = { secciones: seccionesData, tS, tT, tM, pend, dias: todas.length, periodos: periodosAll, kFiltro, fi, ff };
 }
 
-// PDF del histórico de un colaborador (misma estética que el PDF de Historial).
+// Agrupa las filas de un colaborador por idReparto y arma un bloque por
+// periodo (rango una sola vez en el encabezado + sus fechas debajo).
+function agruparPorPeriodo(filas) {
+  const grupos = new Map();
+  filas.forEach(f => { if (!grupos.has(f.idReparto)) grupos.set(f.idReparto, []); grupos.get(f.idReparto).push(f); });
+  return Array.from(grupos.values()).sort((a, b) => {
+    const fa = a.reduce((m, f) => f.fecha > m ? f.fecha : m, '');
+    const fb = b.reduce((m, f) => f.fecha > m ? f.fecha : m, '');
+    return fb.localeCompare(fa);
+  });
+}
+
+function renderSeccionColaborador(nombre, puesto, filas, sS, sT, sM, sP) {
+  const bloques = agruparPorPeriodo(filas).map(fs => {
+    const f0 = fs[0];
+    const badge = f0.anulado ? ' <span class="badge b-pend">Anulado</span>' : '';
+    const sub = fs.reduce((s, f) => s + f.monto, 0);
+    const tr = fs.slice().sort((a, b) => b.fecha.localeCompare(a.fecha)).map(f => {
+      const estado = f.anulado ? '<span class="badge b-pend">Anulado</span>'
+        : f.pagado ? '<span class="badge b-ok">Pagado</span>'
+        : '<span class="badge b-pend">Pendiente</span>';
+      return `<tr>
+        <td>${fechaLbl(f.fecha)}</td>
+        <td style="text-align:right" class="mono">${fmtCRC(f.servicio)}</td>
+        <td style="text-align:right" class="mono">${f.tips ? fmtCRC(f.tips) : '—'}</td>
+        <td style="text-align:right" class="mono">${fmtCRC(f.monto)}</td>
+        <td>${estado}</td>
+        <td>${f.fechaPago ? fechaLbl(f.fechaPago) : '—'}</td>
+        <td style="font-size:12px">${escHtml(f.ref) || '—'}</td>
+      </tr>`;
+    }).join('');
+    return `<div style="margin-top:12px">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:13px;font-weight:600;color:var(--text);background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:6px 10px;margin-bottom:6px">
+        <span>${escHtml(f0.kiosko)} · ${escHtml(f0.periodo)}${badge}</span><span class="mono">${fmtCRC(sub)}</span>
+      </div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Fecha</th><th style="text-align:right">10% <span class="sv-mon">₡</span></th><th style="text-align:right">Tips <span class="sv-mon">₡</span></th><th style="text-align:right">Total <span class="sv-mon">₡</span></th><th>Estado</th><th>Fecha de pago</th><th>Referencia</th></tr></thead>
+        <tbody>${tr}</tbody>
+      </table></div>
+    </div>`;
+  }).join('');
+  const puestoTxt = puesto ? ' · <span style="font-weight:400;color:var(--muted);font-size:13px">' + escHtml(puesto) + '</span>' : '';
+  const pendTxt = sP ? ' · <span style="color:var(--amber)">Pendiente ' + fmtCRC(sP) + '</span>' : '';
+  return `<div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:4px">
+      <p class="card-title" style="margin:0">${escHtml(nombre)}${puestoTxt}</p>
+      <div style="font-size:12px;color:var(--muted)">Total ${fmtCRC(sM)} · 10% ${fmtCRC(sS)}${sT ? ' · Tips ' + fmtCRC(sT) : ''}${pendTxt}</div>
+    </div>
+    ${bloques}
+  </div>`;
+}
+
+// PDF del histórico (una selección de colaboradores), agrupado por periodo.
 function buildColaboradorPdfHtml() {
-  const r = colResumenActual, filas = colFilasActual;
-  if (!r || !filas.length) return '';
+  const r = colResumenActual;
+  if (!r || !r.secciones.length) return '';
   const td = 'padding:5px;border:1px solid #c8ddd0';
   const th = 'padding:5px;border:1px solid #c8ddd0;background:#f2ede2';
-  const filasHtml = filas.map(f => {
-    const estado = f.anulado ? 'Anulado' : f.pagado ? 'Pagado' : 'Pendiente';
-    return `<tr>
-      <td style="${td}">${fechaLbl(f.fecha)}</td><td style="${td}">${escHtml(f.kiosko)}</td><td style="${td}">${escHtml(f.periodo)}</td>
-      <td style="${td};text-align:right">${fmtCRC(f.servicio)}</td>
-      <td style="${td};text-align:right">${f.tips ? fmtCRC(f.tips) : '—'}</td>
-      <td style="${td};text-align:right">${fmtCRC(f.monto)}</td>
-      <td style="${td}">${estado}</td>
-      <td style="${td}">${f.fechaPago ? fechaLbl(f.fechaPago) : '—'}</td>
-      <td style="${td}">${escHtml(f.ref) || '—'}</td></tr>`;
-  }).join('');
   const sub = [
     r.kFiltro ? 'Kiosko: ' + escHtml(r.kFiltro) : 'Todos los kioskos',
     (r.fi || r.ff) ? 'Rango: ' + (r.fi ? fechaLbl(r.fi) : '…') + ' – ' + (r.ff ? fechaLbl(r.ff) : '…') : 'Todo el histórico'
   ].join(' · ');
+  const secHtml = r.secciones.map(sec => {
+    const bloques = agruparPorPeriodo(sec.filas).map(fs => {
+      const f0 = fs[0];
+      const cab = `<tr><td colspan="7" style="${td};background:#eef5ef;font-weight:bold">${escHtml(f0.kiosko)} · ${escHtml(f0.periodo)}${f0.anulado ? ' (Anulado)' : ''}</td></tr>`;
+      const rows = fs.slice().sort((a, b) => b.fecha.localeCompare(a.fecha)).map(f => {
+        const est = f.anulado ? 'Anulado' : f.pagado ? 'Pagado' : 'Pendiente';
+        return `<tr><td style="${td}">${fechaLbl(f.fecha)}</td><td style="${td};text-align:right">${fmtCRC(f.servicio)}</td><td style="${td};text-align:right">${f.tips ? fmtCRC(f.tips) : '—'}</td><td style="${td};text-align:right">${fmtCRC(f.monto)}</td><td style="${td}">${est}</td><td style="${td}">${f.fechaPago ? fechaLbl(f.fechaPago) : '—'}</td><td style="${td}">${escHtml(f.ref) || '—'}</td></tr>`;
+      }).join('');
+      return cab + rows;
+    }).join('');
+    return `<h3 style="margin:18px 0 4px;font-size:14px">${escHtml(sec.nombre)}${sec.puesto ? ' · ' + escHtml(sec.puesto) : ''}</h3>
+      <p style="margin:0 0 6px;color:#5a8a6a;font-size:12px">Total ${fmtCRC(sec.sM)} · 10% ${fmtCRC(sec.sS)}${sec.sT ? ' · Tips ' + fmtCRC(sec.sT) : ''}${sec.sP ? ' · Pendiente ' + fmtCRC(sec.sP) : ''}</p>
+      <table style="width:100%;border-collapse:collapse;font-size:12px;margin-bottom:8px">
+        <thead><tr><th style="${th};text-align:left">Fecha</th><th style="${th}">10% ₡</th><th style="${th}">Tips ₡</th><th style="${th}">Total ₡</th><th style="${th};text-align:left">Estado</th><th style="${th};text-align:left">Fecha pago</th><th style="${th};text-align:left">Referencia</th></tr></thead>
+        <tbody>${bloques}</tbody>
+      </table>`;
+  }).join('');
+  const titulo = r.secciones.length === 1 ? escHtml(r.secciones[0].nombre) : r.secciones.length + ' colaboradores';
   return `<div style="font-family:Arial,sans-serif;padding:24px;width:1000px;color:#1c3a28;background:#fff">
-    <h2 style="margin-bottom:4px">Histórico de Servicio 10% — ${escHtml(r.nombre)}</h2>
-    <p style="margin-bottom:4px;color:#5a8a6a;font-size:13px">${escHtml(r.puesto) ? escHtml(r.puesto) + ' · ' : ''}${sub}</p>
-    <p style="margin-bottom:16px;color:#5a8a6a;font-size:13px">10% servicio: ${fmtCRC(r.totServicio)} · Tips: ${fmtCRC(r.totTips)} · Total recibido: ${fmtCRC(r.totMonto)} · Pendiente: ${fmtCRC(r.pend)} · ${r.dias} día(s) · ${r.periodos} periodo(s)</p>
-    <table style="width:100%;border-collapse:collapse;font-size:12px">
-      <thead><tr>
-        <th style="${th};text-align:left">Fecha</th><th style="${th};text-align:left">Kiosko</th><th style="${th};text-align:left">Periodo</th>
-        <th style="${th}">10% ₡</th><th style="${th}">Tips ₡</th><th style="${th}">Total ₡</th>
-        <th style="${th};text-align:left">Estado</th><th style="${th};text-align:left">Fecha pago</th><th style="${th};text-align:left">Referencia</th>
-      </tr></thead>
-      <tbody>${filasHtml}</tbody>
-    </table>
+    <h2 style="margin-bottom:4px">Histórico de Servicio 10% — ${titulo}</h2>
+    <p style="margin-bottom:4px;color:#5a8a6a;font-size:13px">${sub}</p>
+    <p style="margin-bottom:8px;color:#5a8a6a;font-size:13px">Total recibido: ${fmtCRC(r.tM)} · 10%: ${fmtCRC(r.tS)} · Tips: ${fmtCRC(r.tT)} · Pendiente: ${fmtCRC(r.pend)} · ${r.dias} día(s) · ${r.periodos} periodo(s)</p>
+    ${secHtml}
     <p style="margin-top:14px;font-size:10px;color:#8aa">Generado ${new Date().toLocaleString('es-CR')}</p>
   </div>`;
 }
 
 async function descargarPDFColaborador(btn) {
-  if (!colFilasActual.length) { showToast('Elegí un colaborador con repartos primero', 'error'); return; }
+  if (!colFilasActual.length) { showToast('Elegí al menos un colaborador con repartos primero', 'error'); return; }
   const original = btn ? btn.textContent : '';
   if (btn) { btn.disabled = true; btn.textContent = 'Generando…'; }
   try {
     const pdf = await htmlAPdf(buildColaboradorPdfHtml());
     if (!pdf) throw new Error('no cargó la librería de PDF');
-    const nom = String(colResumenActual.nombre).normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '');
-    pdf.save(`Servicio10_${nom}_historico.pdf`);
+    const base = colResumenActual.secciones.length === 1
+      ? String(colResumenActual.secciones[0].nombre).normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '')
+      : 'varios';
+    pdf.save(`Servicio10_${base}_historico.pdf`);
   } catch (e) {
     showToast('No se pudo generar el PDF: ' + e.message, 'error');
   } finally {
@@ -2328,7 +2410,7 @@ async function descargarPDFColaborador(btn) {
 }
 
 async function imprimirPDFColaborador(btn) {
-  if (!colFilasActual.length) { showToast('Elegí un colaborador con repartos primero', 'error'); return; }
+  if (!colFilasActual.length) { showToast('Elegí al menos un colaborador con repartos primero', 'error'); return; }
   const original = btn ? btn.textContent : '';
   if (btn) { btn.disabled = true; btn.textContent = 'Preparando…'; }
   try {
