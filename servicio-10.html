@@ -253,6 +253,7 @@ table.matriz tfoot td{background:var(--surface);font-weight:600;font-size:11.5px
   <button class="tab-btn active" onclick="showTab('nuevo',this)">Nuevo reparto</button>
   <button class="tab-btn" onclick="showTab('pendientes',this)">Pendientes de pago</button>
   <button class="tab-btn" onclick="showTab('historial',this)">Historial de repartos</button>
+  <button class="tab-btn" onclick="showTab('colaborador',this)">Por colaborador</button>
   <button class="tab-btn" onclick="showTab('control',this)">Control de fechas</button>
 </div>
 
@@ -403,6 +404,55 @@ table.matriz tfoot td{background:var(--surface);font-weight:600;font-size:11.5px
     <p class="card-title" style="margin-bottom:.75rem">Repartos cerrados — <span id="historial-kiosko-lbl"></span></p>
     <div id="sv-hist-lista"><div class="empty-state">Cargando…</div></div>
   </div>
+</div>
+
+<!-- ── TAB: POR COLABORADOR ── -->
+<div class="page" id="tab-colaborador">
+  <div class="card">
+    <p class="card-title">Histórico de pagos por colaborador</p>
+    <p class="card-note">Elegí un colaborador para ver todos los repartos de Servicio 10% (y tips) que se le asignaron: fecha, kiosko, periodo, el monto que le tocó y el estado de pago. Incluye todos los kioskos donde haya participado. Opcionalmente filtrá por rango de fechas y kiosko.</p>
+    <div class="field-row">
+      <div class="field"><label for="col-select">Colaborador</label><select id="col-select" onchange="renderPorColaborador()"><option value="">— Elegí un colaborador —</option></select></div>
+      <div class="field"><label for="col-kiosko">Kiosko</label><select id="col-kiosko" onchange="renderPorColaborador()"><option value="">Todos</option></select></div>
+    </div>
+    <div class="field-row">
+      <div class="field"><label for="col-fecha-inicio">Desde (opcional)</label><input type="date" id="col-fecha-inicio" onchange="renderPorColaborador()"/></div>
+      <div class="field"><label for="col-fecha-fin">Hasta (opcional)</label><input type="date" id="col-fecha-fin" onchange="renderPorColaborador()"/></div>
+    </div>
+  </div>
+
+  <div id="col-resultado" style="display:none">
+    <div class="card">
+      <div class="kpi-pendiente-grid">
+        <div class="kpi-box"><div class="kpi-val" id="kpi-col-total">₡0</div><div class="kpi-lbl">Total recibido</div></div>
+        <div class="kpi-box"><div class="kpi-val" id="kpi-col-servicio">₡0</div><div class="kpi-lbl">10% servicio</div></div>
+        <div class="kpi-box"><div class="kpi-val" id="kpi-col-tips">₡0</div><div class="kpi-lbl">Tips</div></div>
+        <div class="kpi-box"><div class="kpi-val" id="kpi-col-pend">₡0</div><div class="kpi-lbl">Pendiente de pago</div></div>
+      </div>
+      <div class="resumen-row" style="margin-top:.75rem"><span>Días repartidos</span><span id="col-dias">0</span></div>
+      <div class="resumen-row"><span>Periodos</span><span id="col-periodos">0</span></div>
+    </div>
+    <div class="card">
+      <p class="card-title" style="margin-bottom:.75rem">Detalle — <span id="col-nombre-lbl"></span></p>
+      <div class="toolbar" style="justify-content:flex-end">
+        <button class="btn-mini" onclick="descargarPDFColaborador(this)">Descargar PDF ⬇</button>
+        <button class="btn-mini" onclick="imprimirPDFColaborador(this)">Imprimir 🖨</button>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr>
+            <th>Fecha</th><th>Kiosko</th><th>Periodo</th>
+            <th style="text-align:right">10% <span class="sv-mon">₡</span></th>
+            <th style="text-align:right">Tips <span class="sv-mon">₡</span></th>
+            <th style="text-align:right">Total <span class="sv-mon">₡</span></th>
+            <th>Estado</th><th>Fecha de pago</th><th>Referencia</th>
+          </tr></thead>
+          <tbody id="col-tabla-body"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+  <div id="col-vacio" class="empty-state">Elegí un colaborador para ver su histórico.</div>
 </div>
 
 <!-- ── TAB 4: CONTROL DE FECHAS ── -->
@@ -1824,6 +1874,7 @@ async function cargarPendientes() {
       personalPorNombre.set(nombre, { banco: p['Banco'] || '', cuenta: p['Cuenta'] || '', tipoCuenta: p['Tipo cuenta'] || '' });
     });
     recalcularPendientes();
+    poblarSelectColaboradores();
   } catch (e) {
     document.getElementById('tabla-pend-body').innerHTML = '<tr><td colspan="9" class="empty">No se pudo cargar. Revisá la conexión.</td></tr>';
     showToast('Error de conexión: ' + e.message, 'error');
@@ -2021,6 +2072,7 @@ async function cargarHistorial() {
     if (faltaDetalle && rDetalle) detalleTodos = rDetalle.registros || [];
     repartosTodos = (resp.registros || []).sort((a, b) => String(b['Fecha cálculo'] || '').localeCompare(String(a['Fecha cálculo'] || '')));
     renderHistorialServicio();
+    poblarSelectColaboradores();
   } catch (e) {
     document.getElementById('sv-hist-lista').innerHTML = '<div class="empty-state">No se pudo cargar. Revisá la conexión.</div>';
   }
@@ -2103,6 +2155,191 @@ function renderDetalleReparto(detalleReparto) {
     return `<div class="detalle-row"><span>${escHtml(e.colaborador)}${e.puesto ? ' · ' + escHtml(e.puesto) : ''} (${e.dias} día${e.dias === 1 ? '' : 's'})</span><span>${fmtCRC(e.monto)}${tipsTxt} ${estado}</span></div>`;
   }).join('');
   return `<div class="hist-detail-title">Resumen por colaborador</div>${filas}`;
+}
+
+// ── TAB: POR COLABORADOR ─────────────────────────────
+// Histórico de todo lo que un colaborador recibió del Servicio 10% (y tips),
+// a partir de lo archivado en ServicioRepartoDetalle (detalleTodos) cruzado
+// con el maestro ServicioRepartos (repartosTodos) para el rótulo de periodo
+// y el estado Anulado. No depende del kiosko elegido arriba: trae todos los
+// kioskos donde la persona haya participado (con filtro propio opcional).
+let colFilasActual = [];      // filas visibles (para el PDF)
+let colResumenActual = null;  // totales + nombre (para el PDF)
+
+function poblarSelectColaboradores() {
+  const sel = document.getElementById('col-select');
+  if (!sel) return;
+  const previo = sel.value;
+  const nombres = Array.from(new Set(detalleTodos.map(d => String(d['Colaborador'] || '').trim()).filter(Boolean)))
+    .sort((a, b) => a.localeCompare(b, 'es'));
+  sel.innerHTML = '<option value="">— Elegí un colaborador —</option>' +
+    nombres.map(n => `<option value="${escHtml(n)}">${escHtml(n)}</option>`).join('');
+  if (previo && nombres.includes(previo)) sel.value = previo;
+  const selK = document.getElementById('col-kiosko');
+  if (selK) {
+    const prevK = selK.value;
+    const ks = Array.from(new Set(detalleTodos.map(d => String(d['Kiosko'] || '').trim()).filter(Boolean)))
+      .sort((a, b) => a.localeCompare(b, 'es'));
+    selK.innerHTML = '<option value="">Todos</option>' + ks.map(k => `<option value="${escHtml(k)}">${escHtml(k)}</option>`).join('');
+    if (prevK && ks.includes(prevK)) selK.value = prevK;
+  }
+}
+
+// Rótulo del periodo (fecha inicio – fin) de un reparto, y si está anulado.
+function periodoReparto(idReparto) {
+  const r = repartosTodos.find(x => String(x['ID']) === String(idReparto));
+  if (!r) return { lbl: '#' + idReparto, anulado: false };
+  return {
+    lbl: `${fechaLbl(r['Fecha inicio'])} – ${fechaLbl(r['Fecha fin'])}`,
+    anulado: String(r['Estado'] || '') === 'Anulado'
+  };
+}
+
+function renderPorColaborador() {
+  const selN = document.getElementById('col-select');
+  if (!selN) return;
+  const nombre = selN.value;
+  const kFiltro = document.getElementById('col-kiosko').value;
+  const fi = document.getElementById('col-fecha-inicio').value;
+  const ff = document.getElementById('col-fecha-fin').value;
+  const vacio = document.getElementById('col-vacio');
+  const res = document.getElementById('col-resultado');
+
+  if (!nombre) {
+    vacio.style.display = 'block';
+    vacio.textContent = 'Elegí un colaborador para ver su histórico.';
+    res.style.display = 'none';
+    colFilasActual = []; colResumenActual = null;
+    return;
+  }
+
+  const nom = nombre.trim().toLowerCase();
+  const filas = detalleTodos
+    .filter(d => String(d['Colaborador'] || '').trim().toLowerCase() === nom)
+    .filter(d => !kFiltro || mismoKiosko(d['Kiosko'], kFiltro))
+    .filter(d => { const f = soloFecha(d['Fecha']); return (!fi || f >= fi) && (!ff || f <= ff); })
+    .map(d => {
+      const per = periodoReparto(d['ID Reparto']);
+      return {
+        fecha: soloFecha(d['Fecha']), kiosko: d['Kiosko'] || '', puesto: d['Puesto'] || '',
+        periodo: per.lbl, anulado: per.anulado,
+        servicio: Number(d['Monto Servicio ₡']) || 0, tips: Number(d['Monto Tips ₡']) || 0,
+        monto: Number(d['Monto ₡']) || 0,
+        pagado: esPagado(d), fechaPago: soloFecha(d['Fecha pago']), ref: String(d['Referencia pago'] || '')
+      };
+    })
+    .sort((a, b) => b.fecha.localeCompare(a.fecha) || String(a.kiosko).localeCompare(b.kiosko));
+
+  if (!filas.length) {
+    vacio.style.display = 'block';
+    vacio.textContent = 'Sin repartos para ' + nombre + (kFiltro ? ' en ' + kFiltro : '') + ((fi || ff) ? ' en ese rango de fechas' : '') + '.';
+    res.style.display = 'none';
+    colFilasActual = []; colResumenActual = null;
+    return;
+  }
+
+  const totServicio = filas.reduce((s, f) => s + f.servicio, 0);
+  const totTips = filas.reduce((s, f) => s + f.tips, 0);
+  const totMonto = filas.reduce((s, f) => s + f.monto, 0);
+  const pend = filas.filter(f => !f.pagado && !f.anulado).reduce((s, f) => s + f.monto, 0);
+  const periodos = new Set(filas.map(f => f.periodo)).size;
+  const puesto = (filas.find(f => f.puesto) || {}).puesto || '';
+
+  document.getElementById('kpi-col-total').textContent = fmtCRC(totMonto);
+  document.getElementById('kpi-col-servicio').textContent = fmtCRC(totServicio);
+  document.getElementById('kpi-col-tips').textContent = fmtCRC(totTips);
+  document.getElementById('kpi-col-pend').textContent = fmtCRC(pend);
+  document.getElementById('col-dias').textContent = filas.length;
+  document.getElementById('col-periodos').textContent = periodos;
+  document.getElementById('col-nombre-lbl').textContent = nombre + (puesto ? ' · ' + puesto : '');
+
+  document.getElementById('col-tabla-body').innerHTML = filas.map(f => {
+    const estado = f.anulado ? '<span class="badge b-pend">Anulado</span>'
+      : f.pagado ? '<span class="badge b-ok">Pagado</span>'
+      : '<span class="badge b-pend">Pendiente</span>';
+    return `<tr>
+      <td>${fechaLbl(f.fecha)}</td><td>${escHtml(f.kiosko)}</td><td style="font-size:12px">${escHtml(f.periodo)}</td>
+      <td style="text-align:right" class="mono">${fmtCRC(f.servicio)}</td>
+      <td style="text-align:right" class="mono">${f.tips ? fmtCRC(f.tips) : '—'}</td>
+      <td style="text-align:right" class="mono">${fmtCRC(f.monto)}</td>
+      <td>${estado}</td>
+      <td>${f.fechaPago ? fechaLbl(f.fechaPago) : '—'}</td>
+      <td style="font-size:12px">${escHtml(f.ref) || '—'}</td>
+    </tr>`;
+  }).join('');
+
+  vacio.style.display = 'none';
+  res.style.display = 'block';
+  colFilasActual = filas;
+  colResumenActual = { nombre, puesto, totServicio, totTips, totMonto, pend, dias: filas.length, periodos, kFiltro, fi, ff };
+}
+
+// PDF del histórico de un colaborador (misma estética que el PDF de Historial).
+function buildColaboradorPdfHtml() {
+  const r = colResumenActual, filas = colFilasActual;
+  if (!r || !filas.length) return '';
+  const td = 'padding:5px;border:1px solid #c8ddd0';
+  const th = 'padding:5px;border:1px solid #c8ddd0;background:#f2ede2';
+  const filasHtml = filas.map(f => {
+    const estado = f.anulado ? 'Anulado' : f.pagado ? 'Pagado' : 'Pendiente';
+    return `<tr>
+      <td style="${td}">${fechaLbl(f.fecha)}</td><td style="${td}">${escHtml(f.kiosko)}</td><td style="${td}">${escHtml(f.periodo)}</td>
+      <td style="${td};text-align:right">${fmtCRC(f.servicio)}</td>
+      <td style="${td};text-align:right">${f.tips ? fmtCRC(f.tips) : '—'}</td>
+      <td style="${td};text-align:right">${fmtCRC(f.monto)}</td>
+      <td style="${td}">${estado}</td>
+      <td style="${td}">${f.fechaPago ? fechaLbl(f.fechaPago) : '—'}</td>
+      <td style="${td}">${escHtml(f.ref) || '—'}</td></tr>`;
+  }).join('');
+  const sub = [
+    r.kFiltro ? 'Kiosko: ' + escHtml(r.kFiltro) : 'Todos los kioskos',
+    (r.fi || r.ff) ? 'Rango: ' + (r.fi ? fechaLbl(r.fi) : '…') + ' – ' + (r.ff ? fechaLbl(r.ff) : '…') : 'Todo el histórico'
+  ].join(' · ');
+  return `<div style="font-family:Arial,sans-serif;padding:24px;width:1000px;color:#1c3a28;background:#fff">
+    <h2 style="margin-bottom:4px">Histórico de Servicio 10% — ${escHtml(r.nombre)}</h2>
+    <p style="margin-bottom:4px;color:#5a8a6a;font-size:13px">${escHtml(r.puesto) ? escHtml(r.puesto) + ' · ' : ''}${sub}</p>
+    <p style="margin-bottom:16px;color:#5a8a6a;font-size:13px">10% servicio: ${fmtCRC(r.totServicio)} · Tips: ${fmtCRC(r.totTips)} · Total recibido: ${fmtCRC(r.totMonto)} · Pendiente: ${fmtCRC(r.pend)} · ${r.dias} día(s) · ${r.periodos} periodo(s)</p>
+    <table style="width:100%;border-collapse:collapse;font-size:12px">
+      <thead><tr>
+        <th style="${th};text-align:left">Fecha</th><th style="${th};text-align:left">Kiosko</th><th style="${th};text-align:left">Periodo</th>
+        <th style="${th}">10% ₡</th><th style="${th}">Tips ₡</th><th style="${th}">Total ₡</th>
+        <th style="${th};text-align:left">Estado</th><th style="${th};text-align:left">Fecha pago</th><th style="${th};text-align:left">Referencia</th>
+      </tr></thead>
+      <tbody>${filasHtml}</tbody>
+    </table>
+    <p style="margin-top:14px;font-size:10px;color:#8aa">Generado ${new Date().toLocaleString('es-CR')}</p>
+  </div>`;
+}
+
+async function descargarPDFColaborador(btn) {
+  if (!colFilasActual.length) { showToast('Elegí un colaborador con repartos primero', 'error'); return; }
+  const original = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = 'Generando…'; }
+  try {
+    const pdf = await htmlAPdf(buildColaboradorPdfHtml());
+    if (!pdf) throw new Error('no cargó la librería de PDF');
+    const nom = String(colResumenActual.nombre).normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '');
+    pdf.save(`Servicio10_${nom}_historico.pdf`);
+  } catch (e) {
+    showToast('No se pudo generar el PDF: ' + e.message, 'error');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = original; }
+  }
+}
+
+async function imprimirPDFColaborador(btn) {
+  if (!colFilasActual.length) { showToast('Elegí un colaborador con repartos primero', 'error'); return; }
+  const original = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = 'Preparando…'; }
+  try {
+    const pdf = await htmlAPdf(buildColaboradorPdfHtml());
+    if (!pdf) throw new Error('no cargó la librería de PDF');
+    imprimirPdfDoc(pdf);
+  } catch (e) {
+    showToast('No se pudo preparar el PDF: ' + e.message, 'error');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = original; }
+  }
 }
 
 // ── TAB 4: CONTROL DE FECHAS (matriz kiosko × fecha) ────────────────
@@ -2202,6 +2439,10 @@ function showTab(tab, el) {
   document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
   document.getElementById('tab-' + tab).classList.add('active');
   el.classList.add('active');
+  if (tab === 'colaborador') {
+    poblarSelectColaboradores();
+    if (!repartosTodos.length) cargarHistorial().then(poblarSelectColaboradores);
+  }
 }
 
 // ── TOAST ─────────────────────────────────────────────────────────
