@@ -69,6 +69,7 @@ main{max-width:720px;margin:0 auto;padding:1.5rem 1.5rem 5rem}
 .hero .chips{display:flex;flex-wrap:wrap;gap:8px}
 .hero .chip{display:inline-flex;align-items:center;gap:6px;background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.18);border-radius:20px;padding:4px 11px;font-size:12px;font-weight:500}
 .hero .chip.warn{background:rgba(224,120,30,.28);border-color:rgba(224,120,30,.5)}
+.hero .chip.rol{background:#fff;color:var(--green);border-color:#fff;font-weight:700;letter-spacing:.02em}
 
 .section-h{font-family:var(--font-d);font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin:1.6rem 0 .7rem;display:flex;align-items:center;gap:8px}
 .section-h svg{width:15px;height:15px;stroke:var(--muted);fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
@@ -217,6 +218,12 @@ main{max-width:720px;margin:0 auto;padding:1.5rem 1.5rem 5rem}
     </a>
   </div>
 
+  <!-- SOLICITUDES PENDIENTES DE APROBAR (solo roles aprobadores) -->
+  <div id="aprob-wrap" style="display:none">
+    <div class="section-h"><svg viewBox="0 0 24 24"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2h11"/></svg> Solicitudes pendientes de aprobar <span id="aprob-badge" class="badge b-pend" style="margin-left:6px">0</span></div>
+    <div class="card"><ul class="hist" id="aprob-lista"><li class="skel">Cargando…</li></ul></div>
+  </div>
+
   <!-- HORARIO SEMANA -->
   <div class="section-h"><svg viewBox="0 0 24 24"><path d="M8 2v4M16 2v4M3 10h18M5 6h14a1 1 0 011 1v13a1 1 0 01-1 1H5a1 1 0 01-1-1V7a1 1 0 011-1z"/></svg> Mi horario de esta semana</div>
   <div class="card"><ul class="week" id="week"><li class="skel">Cargando…</li></ul></div>
@@ -244,6 +251,12 @@ main{max-width:720px;margin:0 auto;padding:1.5rem 1.5rem 5rem}
     <span class="act-cell"><svg viewBox="0 0 24 24"><path d="M12 9v4M12 17h.01M10.3 3.9l-8 14A2 2 0 004 21h16a2 2 0 001.7-3.1l-8-14a2 2 0 00-3.4 0z"/></svg>
     <span>Reportar una tarea de mantenimiento</span></span>
   </a>
+  <!-- ACCESOS ADICIONALES DEL ROL (solo roles con permisos extra) -->
+  <div id="extra-wrap" style="display:none">
+    <div class="section-h"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg> Accesos adicionales de tu rol</div>
+    <div class="grid2" id="extra-grid"></div>
+  </div>
+
 </main>
 
 <div class="toast" id="toast"></div>
@@ -334,6 +347,97 @@ async function init(){
   cargarHorario();
   cargarEventos();
   cargarLimpieza();
+  cargarAprobaciones(personal, vac);
+  cargarAccesosAdicionales();
+}
+
+/* --- Rol: accesos adicionales y aprobaciones (Supervisor y superiores) --- */
+const BASE_MODS = ['marcacion','rrhh-vacaciones','rrhh-horas-extra','cierres','mermas','limpieza','mantenimiento','eventos'];
+function modsRol(){ return (SESION && SESION.modulos) ? SESION.modulos : []; }
+function tieneAcceso(mod){ const m = modsRol(); return m === 'todos' || (Array.isArray(m) && m.includes(mod)); }
+
+// Botones de "Accesos adicionales" leyendo el catalogo real de index.html (fuente unica)
+async function cargarAccesosAdicionales(){
+  const m = modsRol();
+  const extras = (m === 'todos') ? null : (Array.isArray(m) ? m.filter(k => !BASE_MODS.includes(k)) : []);
+  if (extras && extras.length === 0) return; // rol sin modulos extra (ej. Usuario puro)
+  let html = '';
+  try {
+    const txt = await (await fetch('index.html')).text();
+    const doc = new DOMParser().parseFromString(txt, 'text/html');
+    const vistos = {};
+    doc.querySelectorAll('.mod-tile[data-mod]').forEach(t => {
+      const mod = t.getAttribute('data-mod');
+      if (BASE_MODS.includes(mod)) return;      // ya esta en el portal
+      if (!tieneAcceso(mod)) return;             // el rol no lo tiene
+      if (vistos[mod]) return; vistos[mod] = 1;  // evita duplicados
+      const href = t.getAttribute('href') || '#';
+      const nomEl = t.querySelector('.mod-tile-name');
+      const nom = nomEl ? nomEl.textContent : mod;
+      const ic = t.querySelector('.mod-tile-icon svg');
+      const ico = ic ? ic.outerHTML : '<svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/></svg>';
+      html += '<a class="btn" href="'+href+'"><span class="act-cell">'+ico+'<span>'+esc(nom)+'</span></span></a>';
+    });
+  } catch(e){ /* sin catalogo, no mostramos la seccion */ }
+  if (!html) return;
+  document.getElementById('extra-grid').innerHTML = html;
+  document.getElementById('extra-wrap').style.display = 'block';
+}
+
+// Solicitudes pendientes de aprobar (vacaciones + horas extra), filtradas por kiosko del rol
+async function cargarAprobaciones(personal, vac){
+  const esAprobador = (SESION.rol_id !== 'rol_usuario') && (tieneAcceso('rrhh-vacaciones') || tieneAcceso('rrhh-horas-extra'));
+  if (!esAprobador) return;
+  const kk = SESION.kioskos;
+  const todosK = (kk === 'todos') || !Array.isArray(kk) || kk.length === 0;
+  const normk = x => (x||'').toString().trim().toUpperCase();
+  const permitido = k => todosK || kk.map(normk).includes(normk(k));
+  const regs = (personal && personal.registros) ? personal.registros : [];
+  const kioskoDe = {};
+  regs.forEach(pp => { kioskoDe[normNom(pp['Nombre completo']||'')] = (pp['Kiosko']||'').toString().trim(); });
+
+  const items = [];
+  if (tieneAcceso('rrhh-vacaciones')){
+    const vr = (vac && vac.registros) ? vac.registros : [];
+    vr.forEach(r => {
+      if ((r['Estado']||r.estado||'Pendiente').toString().trim() !== 'Pendiente') return;
+      const nom = r['Colaborador']||r.colaborador||'';
+      const ki = kioskoDe[normNom(nom)] || '';
+      if (ki && !permitido(ki)) return;
+      items.push({ tipo:'Vacaciones', url:'rrhh-vacaciones.html', nom, kiosko:ki,
+        det:(r['Fecha inicio']||'')+' → '+(r['Fecha fin']||'')+' · '+(r['Días']||r.dias||0)+' día(s)' });
+    });
+  }
+  if (tieneAcceso('rrhh-horas-extra')){
+    try {
+      const he = await getJSON(APPS_SCRIPT_URL+'?modulo=horas_extra');
+      const hr = (he && he.registros) ? he.registros : [];
+      hr.forEach(r => {
+        if ((r['Estado']||'Pendiente').toString().trim() !== 'Pendiente') return;
+        const ki = (r['Kiosko']||'').toString().trim();
+        if (ki && !permitido(ki)) return;
+        const horas = (Number(r['Horas'])||0) || ((Number(r['Horas extra 50%'])||0)+(Number(r['Horas extra 100%'])||0));
+        items.push({ tipo:'Horas extra', url:'rrhh-horas-extra.html', nom:(r['Colaborador']||''), kiosko:ki,
+          det:(r['Fecha']||'')+' · '+horas+'h · '+(r['Tipo pago']||'') });
+      });
+    } catch(e){}
+  }
+
+  const wrap=document.getElementById('aprob-wrap');
+  const badge=document.getElementById('aprob-badge');
+  const ul=document.getElementById('aprob-lista');
+  wrap.style.display='block';
+  badge.textContent=items.length;
+  if(!items.length){
+    badge.className='badge b-ok'; badge.style.marginLeft='6px';
+    ul.innerHTML='<li><span style="flex:1;color:var(--muted)">No hay solicitudes pendientes 🎉</span></li>';
+    return;
+  }
+  ul.innerHTML=items.map(it =>
+    '<li><span style="flex:1"><div><b>'+esc(it.nom)+'</b> <span class="badge b-pend" style="font-size:10px">'+esc(it.tipo)+'</span></div>'+
+    '<div class="meta">'+esc(it.det)+(it.kiosko?(' · '+esc(it.kiosko)):'')+'</div></span>'+
+    '<a class="badge b-pend" href="'+it.url+'" style="text-decoration:none">Revisar →</a></li>'
+  ).join('');
 }
 
 function renderHero(){
@@ -342,6 +446,9 @@ function renderHero(){
   const primer = (YO.nombre||'').split(' ')[0] || YO.nombre || 'Colaborador';
   document.getElementById('hero-nombre').textContent = primer;
   const chips = [];
+  const ROL_LBL = {rol_supervisor:'Supervisor', rol_contabilidad:'Contabilidad', rol_gerencia:'Gerencia'};
+  const rlbl = ROL_LBL[SESION.rol_id];
+  if(rlbl) chips.push('<span class="chip rol">\u{1F6E1}\uFE0F '+rlbl+'</span>');
   if(YO.puesto) chips.push('<span class="chip">💼 '+esc(YO.puesto)+'</span>');
   if(YO.kiosko) chips.push('<span class="chip">📍 '+esc(YO.kiosko)+'</span>');
   // Carnet de manipulación de alimentos (info importante / operativa)
