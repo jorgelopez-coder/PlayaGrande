@@ -149,6 +149,7 @@ input[type="date"]:focus{border-color:var(--teal)}
     <button class="tab active" onclick="switchTab('tomas',this)">Tomas</button>
     <button class="tab" id="tab-btn-actual" onclick="switchTab('actual',this)" style="display:none;">Toma actual</button>
     <button class="tab" onclick="switchTab('historial',this)">Historial</button>
+    <button class="tab" onclick="switchTab('teorico',this)">Inventario teórico</button>
   </div>
 
   <!-- ══ TAB TOMAS (lista) ══════════════════════════════════════ -->
@@ -230,6 +231,36 @@ input[type="date"]:focus{border-color:var(--teal)}
       <div id="lista-historial">
         <div class="empty">Seleccioná un kiosko.</div>
       </div>
+    </div>
+  </div>
+
+  <!-- ══ TAB INVENTARIO TEÓRICO ═══════════════════════════════ -->
+  <div id="tab-teorico" style="display:none;">
+    <div class="card">
+      <div class="card-head">
+        <div>
+          <div class="card-title">Existencia teórica</div>
+          <div style="font-size:12px;color:var(--muted);margin-top:4px;" id="teo-info">Seleccioná un kiosko.</div>
+        </div>
+        <button class="btn-sec" onclick="renderTeorico()" title="Volver a leer ventas, compras y conteo (tiempo real)">↻ Recalcular</button>
+      </div>
+
+      <div class="toolbar">
+        <div class="search-wrap">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <input type="text" class="search-input" id="teo-search" placeholder="Buscar producto…" oninput="renderTeoricoTabla()">
+        </div>
+        <select class="filter-sel" id="teo-area" onchange="renderTeoricoTabla()">
+          <option value="">Todas las áreas</option>
+        </select>
+        <label style="font-size:13px;display:flex;align-items:center;gap:6px;white-space:nowrap;">
+          <input type="checkbox" id="teo-solo-mov" onchange="renderTeoricoTabla()"> Solo con movimiento
+        </label>
+      </div>
+
+      <div id="teo-cobertura"></div>
+      <div id="teo-sinreceta"></div>
+      <div style="overflow-x:auto;" id="teo-contenido"><div class="empty">Seleccioná un kiosko.</div></div>
     </div>
   </div>
 
@@ -466,6 +497,7 @@ function alCambiarKiosko() {
   if (kioskoActual) localStorage.setItem('kiosko_actual', kioskoActual);
   tomaActual = null;
   REF_TOMA={}; REF_COMPRAS={}; REF_META=null; REF_CARGANDO=false;
+  TEO_KIOSKO_CALC = null;
   document.getElementById('tab-btn-actual').style.display = 'none';
   actualizarProductosDelKiosko();
   switchTab('tomas', document.querySelectorAll('.tab')[0]);
@@ -2271,7 +2303,7 @@ function toggleDetalleHist(id) {
 
 // ── TABS ──────────────────────────────────────────────────────────
 function switchTab(tab, el) {
-  ['tomas','actual','historial'].forEach(t => {
+  ['tomas','actual','historial','teorico'].forEach(t => {
     const d = document.getElementById('tab-'+t);
     if (d) d.style.display = t===tab ? 'block' : 'none';
   });
@@ -2279,6 +2311,7 @@ function switchTab(tab, el) {
   if (el) el.classList.add('active');
   if (tab==='actual') { renderActualMeta(); renderActual(); }
   if (tab==='historial') { renderHistorial(); }
+  if (tab==='teorico') { if (TEO_KIOSKO_CALC===kioskoActual && !TEO_CARGANDO) renderTeoricoTabla(); else renderTeorico(); }
 }
 
 // ── TOAST ─────────────────────────────────────────────────────────
@@ -2291,6 +2324,326 @@ function showToast(msg, type='success') {
   t.className = `toast ${type}`;
   requestAnimationFrame(()=>t.classList.add('show'));
   setTimeout(()=>t.classList.remove('show'), 4000);
+}
+
+
+// ═══════════════════ INVENTARIO TEÓRICO ═══════════════════
+// Existencia teórica en tiempo real por producto del catálogo, por kiosko:
+//   teórico = último conteo finalizado (REF_TOMA)
+//           + compras del período        (REF_COMPRAS)
+//           − consumo teórico            (ventas Square × recetas)
+// Período = desde la fecha del último conteo finalizado del kiosko hasta hoy
+// (la MISMA ventana que ya calcula REF_COMPRAS, para que compras y consumo
+// sean coherentes). Todo client-side vía gviz, sin backend nuevo. Reusa
+// REF_TOMA / REF_COMPRAS / cargarReferenciaToma() de la pestaña Toma actual.
+const VENTAS_CONSOLIDADO_ID = '1aboleK5L_rVwCA4cZKLZrpm85O2_r93SdOc60fyj9PE'; // "Square Consolidado - Kioskos"
+const RECETAS_SHEET_ID_TEO  = '1U9nITZdHgdOmoPpHfXHC_6Cfb8tjQXH36s6QJLVJ90w'; // "Recetas - Kioskos IA"
+
+let TEO_PLATOS = [];              // {id,nombre,kioskos,presentaciones[]}
+let TEO_RECETAS = [];             // {id,tipo,nombre,platoId,rendimiento,ingredientes[]}
+let TEO_RECETA_POR_PLATO = {};    // platoId -> receta
+let TEO_SUBRECETA = {};           // id -> subreceta
+let TEO_VENTA_INDEX = {};         // claveNorm(nombre de venta) -> {platoId, presCantidad, platoNombre}
+let TEO_PRODUCTOS_EN_RECETA = new Set(); // claveNorm(nombre) de productos usados por alguna receta
+let TEO_RECETAS_CARGADAS = false;
+
+let CONSUMO_TEO = {};             // claveNorm(producto) -> {unidades, platos:{nombre:units}}
+let TEO_SIN_RECETA = {};          // clave -> {nombre, unidades, total, tipo:'sin_plato'|'sin_receta'}
+let TEO_COBERTURA = { unidadesTotal:0, unidadesCubiertas:0, lineas:0, lineasCubiertas:0 };
+let TEO_KIOSKO_CALC = null;       // kiosko para el que está calculado CONSUMO_TEO/REF
+let TEO_DESDE = null;
+let TEO_CARGANDO = false;
+
+function teoColones(n){ n = Math.round(Number(n)||0); return '₡' + n.toLocaleString('es-CR'); }
+function teoFechaMenos(dias){
+  const d = new Date(); d.setDate(d.getDate() - dias);
+  return d.getFullYear() + '-' + pad(d.getMonth()+1) + '-' + pad(d.getDate());
+}
+
+// ── Carga de platos + recetas (puente con Square) ──────────────────
+async function teoCargarRecetas(){
+  try{
+    const [platos, recetas] = await Promise.all([
+      gvizLoad(RECETAS_SHEET_ID_TEO, 'Menu_Platos', 'Nombre'),
+      gvizLoad(RECETAS_SHEET_ID_TEO, 'Menu_Recetas', 'Tipo')
+    ]);
+    TEO_PLATOS = platos.map(r => {
+      let pres = []; try { pres = JSON.parse(r['Presentaciones'] || '[]'); if (!Array.isArray(pres)) pres = []; } catch(e){ pres = []; }
+      return { id:r['ID']||'', nombre:(r['Nombre']||'').toString(), kioskos:r['Kioskos']||'Todos',
+               activo: r['Activo']===false?false:true, presentaciones:pres };
+    }).filter(p => p.id);
+    TEO_RECETAS = recetas.map(r => {
+      let ing = []; try { ing = JSON.parse(r['Ingredientes'] || '[]'); if (!Array.isArray(ing)) ing = []; } catch(e){ ing = []; }
+      return { id:r['ID']||'', tipo: r['Tipo']==='subreceta'?'subreceta':'receta',
+               nombre:(r['Nombre']||'').toString(), platoId:r['PlatoId']||'',
+               rendimiento: Number(r['Rendimiento'])||0, ingredientes:ing };
+    }).filter(r => r.id);
+
+    TEO_RECETA_POR_PLATO = {}; TEO_SUBRECETA = {}; TEO_PRODUCTOS_EN_RECETA = new Set();
+    TEO_RECETAS.forEach(r => {
+      if (r.tipo==='receta' && r.platoId) TEO_RECETA_POR_PLATO[r.platoId] = r;
+      if (r.tipo==='subreceta') TEO_SUBRECETA[r.id] = r;
+      (r.ingredientes||[]).forEach(ing => {
+        if (ing && ing.tipoFuente !== 'subreceta' && ing.ref) TEO_PRODUCTOS_EN_RECETA.add(claveNorm(ing.ref));
+      });
+    });
+
+    // Índice nombre de venta → plato+presentación. Prioridad: nombreVentaSquare
+    // > nombre del plato > nombre de presentación (igual que el reporte semanal).
+    TEO_VENTA_INDEX = {};
+    const addKey = (txt, platoId, presCant, platoNombre) => {
+      const k = claveNorm(txt); if (!k || TEO_VENTA_INDEX[k]) return;
+      TEO_VENTA_INDEX[k] = { platoId, presCantidad: presCant, platoNombre };
+    };
+    const presCant = pr => (pr && pr.cantidad !== '' && pr.cantidad != null) ? (Number(pr.cantidad)||1) : 1;
+    TEO_PLATOS.forEach(p => {
+      (p.presentaciones||[]).forEach(pr => { if (pr && pr.activo!==false && pr.nombreVentaSquare) addKey(pr.nombreVentaSquare, p.id, presCant(pr), p.nombre); });
+    });
+    TEO_PLATOS.forEach(p => { const pr0 = (p.presentaciones||[])[0]; addKey(p.nombre, p.id, presCant(pr0), p.nombre); });
+    TEO_PLATOS.forEach(p => { (p.presentaciones||[]).forEach(pr => { if (pr && pr.activo!==false && pr.nombre) addKey(pr.nombre, p.id, presCant(pr), p.nombre); }); });
+
+    TEO_RECETAS_CARGADAS = true;
+  } catch(e){ TEO_RECETAS_CARGADAS = false; }
+}
+
+// Resuelve una línea de venta de Square a un plato+presentación. Prueba
+// Producto, Variante y Producto+Variante (Catalinas pone el plato en Variante).
+function teoResolverVenta(producto, variante){
+  const tries = [ producto, variante, (producto && variante) ? (producto + ' ' + variante) : '' ];
+  for (const t of tries){ if (!t) continue; const hit = TEO_VENTA_INDEX[claveNorm(t)]; if (hit) return hit; }
+  return null;
+}
+
+// Explota una receta (o subreceta) en consumo por producto. unidadesRend =
+// unidades de rendimiento consumidas. Recurre en subrecetas con factor
+// cantidad/Rendimiento. `visto` evita ciclos de subrecetas.
+function teoExplotar(receta, unidadesRend, acc, visto, platoNombre){
+  if (!receta || !(receta.rendimiento > 0)) return;
+  (receta.ingredientes||[]).forEach(ing => {
+    const cant = Number(ing.cantidad)||0; if (!cant) return;
+    const consumo = (cant / receta.rendimiento) * unidadesRend;
+    if (ing.tipoFuente === 'subreceta'){
+      const sub = TEO_SUBRECETA[ing.ref];
+      if (sub && !visto.has(sub.id)){ const v2 = new Set(visto); v2.add(sub.id); teoExplotar(sub, consumo, acc, v2, platoNombre); }
+    } else {
+      const k = claveNorm(ing.ref); if (!k) return;  // ref = claveAgrupacion_(nombre) = claveNorm(nombre)
+      const o = acc[k] = acc[k] || { unidades:0, platos:{} };
+      o.unidades += consumo;
+      if (platoNombre) o.platos[platoNombre] = (o.platos[platoNombre]||0) + consumo;
+    }
+  });
+}
+
+function teoSinReceta(nombre, cant, tot, tipo){
+  const k = claveNorm(nombre) || String(nombre||'');
+  const o = TEO_SIN_RECETA[k] = TEO_SIN_RECETA[k] || { nombre:(nombre||'(sin nombre)'), unidades:0, total:0, tipo:tipo };
+  o.unidades += cant; o.total += tot;
+  if (tipo === 'sin_receta') o.tipo = 'sin_receta'; // "hay plato, falta receta" pesa más que "sin plato"
+}
+
+// ── Carga de ventas del período y cálculo de consumo ───────────────
+async function teoCargarVentasYConsumo(desde){
+  CONSUMO_TEO = {}; TEO_SIN_RECETA = {};
+  TEO_COBERTURA = { unidadesTotal:0, unidadesCubiertas:0, lineas:0, lineasCubiertas:0 };
+  let ventas = [];
+  try { ventas = await gvizLoad(VENTAS_CONSOLIDADO_ID, 'Ventas_Por_Producto', 'Producto'); } catch(e){ ventas = []; }
+  ventas.forEach(r => {
+    if (!mismoKiosko(r['Cuenta'], kioskoActual)) return;
+    const f = isoFechaRef(r['Fecha']); if (desde && (!f || f < desde)) return;
+    const cant = numRef(r['Cantidad']); if (!cant) return;
+    const prod = (r['Producto']||'').toString();
+    const varte = (r['Variante']||'').toString();
+    const tot = numRef(r['Total Línea']);
+    TEO_COBERTURA.lineas++; TEO_COBERTURA.unidadesTotal += cant;
+    const hit = teoResolverVenta(prod, varte);
+    if (hit){
+      const receta = TEO_RECETA_POR_PLATO[hit.platoId];
+      if (receta){
+        TEO_COBERTURA.lineasCubiertas++; TEO_COBERTURA.unidadesCubiertas += cant;
+        teoExplotar(receta, cant * (hit.presCantidad||1), CONSUMO_TEO, new Set(), hit.platoNombre);
+      } else {
+        teoSinReceta(prod || varte, cant, tot, 'sin_receta');
+      }
+    } else {
+      teoSinReceta(prod + (varte ? (' / ' + varte) : ''), cant, tot, 'sin_plato');
+    }
+  });
+}
+
+// ── Orquestador: recalcula todo (tiempo real) ──────────────────────
+async function renderTeorico(){
+  const cont = document.getElementById('teo-contenido');
+  const info = document.getElementById('teo-info');
+  if (!cont) return;
+  if (!kioskoActual){ cont.innerHTML = '<div class="empty">Seleccioná un kiosko.</div>'; if (info) info.textContent = 'Seleccioná un kiosko.'; return; }
+  if (TEO_CARGANDO) return;
+  TEO_CARGANDO = true;
+  cont.innerHTML = '<div class="empty"><span class="spinner"></span> Calculando existencia teórica…</div>';
+  if (info) info.innerHTML = '<span class="spinner"></span> Leyendo conteo, compras y ventas…';
+  try {
+    await cargarReferenciaToma();                         // baseline (REF_TOMA) + compras del período (REF_COMPRAS)
+    if (!TEO_RECETAS_CARGADAS) await teoCargarRecetas();
+    const desde = REF_META ? REF_META.fecha : teoFechaMenos(30);
+    TEO_DESDE = desde;
+    await teoCargarVentasYConsumo(desde);
+    TEO_KIOSKO_CALC = kioskoActual;
+    renderTeoricoTabla();
+  } catch(e){
+    cont.innerHTML = '<div class="empty">No se pudo calcular: ' + escHtml(e.message||'') + '</div>';
+  }
+  TEO_CARGANDO = false;
+}
+
+// Abre Menú y Recetas para crear/editar la receta del producto vendido.
+function teoCrearReceta(nombre){
+  try { if (navigator.clipboard) navigator.clipboard.writeText(nombre); } catch(e){}
+  window.open('recetas.html', '_blank');
+  showToast('Creá/edití la receta para: ' + nombre, 'success');
+}
+
+// ── Render de la tabla (usa los mapas ya calculados; no re-lee Sheets) ──
+function renderTeoricoTabla(){
+  const cont = document.getElementById('teo-contenido');
+  const info = document.getElementById('teo-info');
+  if (!cont) return;
+  if (!kioskoActual){ cont.innerHTML = '<div class="empty">Seleccioná un kiosko.</div>'; return; }
+  if (TEO_KIOSKO_CALC !== kioskoActual){ renderTeorico(); return; }
+
+  // info del período
+  if (info){
+    if (REF_META) info.innerHTML = 'Base: último conteo <b>' + escHtml(REF_META.tomaId) + '</b> del ' + escHtml(REF_META.fecha) + ' · consumo y compras del ' + escHtml(TEO_DESDE) + ' a hoy.';
+    else info.innerHTML = '<span style="color:var(--amber,#b26a00);">Sin conteo finalizado para este kiosko</span> — se muestra movimiento de los últimos 30 días (existencia inicial = 0).';
+  }
+
+  // poblar filtro de áreas (preserva selección)
+  const selA = document.getElementById('teo-area');
+  const areasCat = [...new Set(productos.map(p=>p.area).filter(Boolean))].sort();
+  if (selA){ const cur = selA.value; selA.innerHTML = '<option value="">Todas las áreas</option>' + areasCat.map(a=>`<option${a===cur?' selected':''}>${escHtml(a)}</option>`).join(''); }
+
+  // ── cobertura ──
+  const cov = TEO_COBERTURA;
+  const pct = cov.unidadesTotal > 0 ? Math.round(100*cov.unidadesCubiertas/cov.unidadesTotal) : 0;
+  const covBox = document.getElementById('teo-cobertura');
+  if (covBox){
+    const color = pct>=70?'var(--green)':(pct>=40?'#b26a00':'var(--red)');
+    covBox.innerHTML = cov.unidadesTotal>0
+      ? `<div style="display:flex;gap:16px;flex-wrap:wrap;align-items:center;padding:10px 12px;background:var(--teal-bg,#f0f7f7);border-radius:8px;margin-bottom:10px;font-size:13px;">
+           <span>Cobertura de recetas: <b style="color:${color};">${pct}%</b> de las unidades vendidas</span>
+           <span style="color:var(--muted);">${fmtCant(cov.unidadesCubiertas)} de ${fmtCant(cov.unidadesTotal)} unidades · ${cov.lineasCubiertas}/${cov.lineas} líneas</span>
+         </div>`
+      : '';
+  }
+
+  // ── panel "vendidos sin receta" ──
+  const sin = Object.values(TEO_SIN_RECETA).sort((a,b)=>b.unidades-a.unidades);
+  const sinBox = document.getElementById('teo-sinreceta');
+  if (sinBox){
+    if (!sin.length){ sinBox.innerHTML = ''; }
+    else {
+      const filas = sin.slice(0,40).map(s => {
+        const etq = s.tipo==='sin_receta' ? '<span style="font-size:11px;color:#b26a00;">(hay plato, falta receta)</span>' : '<span style="font-size:11px;color:var(--muted);">(sin plato)</span>';
+        return `<tr>
+          <td style="padding:5px 8px;">${escHtml(s.nombre)} ${etq}</td>
+          <td style="padding:5px 8px;text-align:right;">${fmtCant(s.unidades)}</td>
+          <td style="padding:5px 8px;text-align:right;">${teoColones(s.total)}</td>
+          <td style="padding:5px 8px;text-align:right;"><button class="btn-sm" onclick="teoCrearReceta(${JSON.stringify(s.nombre).replace(/"/g,'&quot;')})">➕ Crear receta</button></td>
+        </tr>`;
+      }).join('');
+      sinBox.innerHTML = `<details style="margin-bottom:12px;border:1px solid var(--red,#e0b4b4);border-radius:8px;overflow:hidden;" open>
+        <summary style="padding:10px 12px;background:#fdf0f0;cursor:pointer;font-weight:600;color:var(--red,#b23a3a);">⚠ ${sin.length} producto(s) vendido(s) sin receta — su consumo no se está descontando</summary>
+        <div style="overflow-x:auto;"><table style="width:100%;border-collapse:collapse;font-size:13px;">
+          <thead><tr style="background:var(--teal-lt,#eef5f5);">
+            <th style="padding:6px 8px;text-align:left;">Producto vendido (Square)</th>
+            <th style="padding:6px 8px;text-align:right;">Unidades</th>
+            <th style="padding:6px 8px;text-align:right;">Venta ₡</th>
+            <th style="padding:6px 8px;"></th>
+          </tr></thead><tbody>${filas}</tbody>
+        </table></div>
+        ${sin.length>40?'<div style="padding:6px 12px;font-size:12px;color:var(--muted);">Mostrando los 40 de mayor venta.</div>':''}
+      </details>`;
+    }
+  }
+
+  // ── tabla principal: catálogo del kiosko ──
+  const busq = (document.getElementById('teo-search')||{}).value || '';
+  const bq = busq.toLowerCase();
+  const area = (document.getElementById('teo-area')||{}).value || '';
+  const soloMov = !!(document.getElementById('teo-solo-mov')||{}).checked;
+
+  const filtrados = productos.filter(p =>
+    (!bq || (p.nombre||'').toLowerCase().includes(bq)) && (!area || p.area === area)
+  );
+
+  // agrupar por Área → Categoría
+  const grupos = {};
+  filtrados.forEach(p => {
+    const k = claveNorm(p.nombre);
+    const esPeso = p.tipoControl === 'peso';
+    const cMl = p.contenidoMl || 0;
+    const rt = REF_TOMA[k];
+    const rc = REF_COMPRAS[k];
+    let inicial = null;
+    if (rt) inicial = esPeso ? (numRef(rt.completos)*cMl + numRef(rt.enUso)) : (numRef(rt.completos) + numRef(rt.enUso));
+    let compras = 0;
+    if (rc) compras = esPeso ? (rc.unidades * cMl) : rc.unidades;
+    const consumoObj = CONSUMO_TEO[k];
+    const consumo = consumoObj ? consumoObj.unidades : 0;
+    const teorico = (inicial||0) + compras - consumo;
+    const tieneMov = (inicial!=null && inicial!==0) || compras!==0 || consumo!==0;
+    if (soloMov && !tieneMov) return;
+    const row = { p, esPeso, cMl, inicial, compras, consumo, teorico,
+                  unidad: esPeso ? 'ml' : (p.unidad||'u'),
+                  enReceta: TEO_PRODUCTOS_EN_RECETA.has(k),
+                  valConsumo: consumo * (p.costo||0),
+                  pesoSinMl: esPeso && !cMl };
+    const a = p.area || 'Sin área', c = p.categoria || 'Sin categoría';
+    (grupos[a] = grupos[a] || {})[c] = ((grupos[a]||{})[c] || []);
+    grupos[a][c].push(row);
+  });
+
+  const areasOrden = Object.keys(grupos).sort();
+  if (!areasOrden.length){ cont.innerHTML = '<div class="empty">Sin productos para mostrar con los filtros actuales.</div>'; return; }
+
+  let totConsumoVal = 0;
+  let html = '<table style="width:100%;border-collapse:collapse;font-size:13px;">';
+  html += `<thead><tr style="background:var(--teal-lt,#eef5f5);position:sticky;top:0;">
+    <th style="padding:7px 8px;text-align:left;">Producto</th>
+    <th style="padding:7px 8px;text-align:left;">Unidad</th>
+    <th style="padding:7px 8px;text-align:right;">Inicial (conteo)</th>
+    <th style="padding:7px 8px;text-align:right;">+ Compras</th>
+    <th style="padding:7px 8px;text-align:right;">− Consumo (ventas)</th>
+    <th style="padding:7px 8px;text-align:right;">= Teórico actual</th>
+    <th style="padding:7px 8px;text-align:right;">₡ consumo</th>
+  </tr></thead><tbody>`;
+
+  areasOrden.forEach(a => {
+    html += `<tr style="background:#eaf3f3;"><td colspan="7" style="padding:6px 8px;font-weight:700;color:var(--teal);">${escHtml(a)}</td></tr>`;
+    Object.keys(grupos[a]).sort().forEach(c => {
+      html += `<tr style="background:#f5fafa;"><td colspan="7" style="padding:4px 8px 4px 16px;font-weight:600;color:var(--muted);">${escHtml(c)}</td></tr>`;
+      grupos[a][c].sort((x,y)=> x.p.nombre.localeCompare(y.p.nombre)).forEach(row => {
+        totConsumoVal += row.valConsumo;
+        const badges = [];
+        if (!row.enReceta) badges.push(`<button class="btn-sm" style="padding:1px 6px;font-size:11px;" onclick="teoCrearReceta(${JSON.stringify(row.p.nombre).replace(/"/g,'&quot;')})" title="Este producto no aparece en ninguna receta">sin receta ➕</button>`);
+        if (row.pesoSinMl) badges.push('<span title="Producto por peso sin Contenido Envase (ml) en la ficha — compras/inicial pueden no estar en ml" style="font-size:11px;color:#b26a00;">⚠ sin ml/envase</span>');
+        const inicialTxt = row.inicial==null ? '<span style="color:var(--muted);">—</span>' : fmtCant(row.inicial);
+        const teoColor = row.teorico < 0 ? 'color:var(--red,#b23a3a);font-weight:600;' : '';
+        html += `<tr style="border-bottom:1px solid #eef3f3;">
+          <td style="padding:5px 8px 5px 24px;">${escHtml(row.p.nombre)} ${badges.join(' ')}</td>
+          <td style="padding:5px 8px;color:var(--muted);">${escHtml(row.unidad)}</td>
+          <td style="padding:5px 8px;text-align:right;">${inicialTxt}</td>
+          <td style="padding:5px 8px;text-align:right;">${row.compras?fmtCant(row.compras):'<span style="color:var(--muted);">—</span>'}</td>
+          <td style="padding:5px 8px;text-align:right;">${row.consumo?fmtCant(row.consumo):'<span style="color:var(--muted);">—</span>'}</td>
+          <td style="padding:5px 8px;text-align:right;${teoColor}">${fmtCant(row.teorico)}</td>
+          <td style="padding:5px 8px;text-align:right;color:var(--muted);">${row.valConsumo?teoColones(row.valConsumo):''}</td>
+        </tr>`;
+      });
+    });
+  });
+  html += `</tbody><tfoot><tr style="border-top:2px solid var(--teal);font-weight:700;">
+    <td colspan="6" style="padding:8px;">Consumo teórico valorizado del período</td>
+    <td style="padding:8px;text-align:right;">${teoColones(totConsumoVal)}</td>
+  </tr></tfoot></table>`;
+  cont.innerHTML = html;
 }
 
 document.addEventListener('DOMContentLoaded', init);
