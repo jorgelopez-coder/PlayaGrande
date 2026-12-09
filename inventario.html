@@ -2406,11 +2406,39 @@ async function teoCargarRecetas(){
   } catch(e){ TEO_RECETAS_CARGADAS = false; }
 }
 
-// Resuelve una línea de venta de Square a un plato+presentación. Prueba
-// Producto, Variante y Producto+Variante (Catalinas pone el plato en Variante).
-function teoResolverVenta(producto, variante){
-  const tries = [ producto, variante, (producto && variante) ? (producto + ' ' + variante) : '' ];
-  for (const t of tries){ if (!t) continue; const hit = TEO_VENTA_INDEX[claveNorm(t)]; if (hit) return hit; }
+// Limpia un token de modificador quitando el sufijo de monto: "10oz (+3000)" -> "10oz".
+function teoLimpiaMod(t){ return (t||'').toString().replace(/\s*\(\s*[+\-][^)]*\)\s*$/,'').trim(); }
+function teoModTokens(modificadores){ return (modificadores||'').toString().split(/[;\n]/).map(teoLimpiaMod).filter(Boolean); }
+// Nombre legible de una línea de venta (para el panel "sin receta").
+function teoNombreVenta(producto, variante, modificadores){
+  const parts = [];
+  if (producto) parts.push(producto.toString().trim());
+  if (variante) parts.push(variante.toString().trim());
+  const mods = teoModTokens(modificadores);
+  if (mods.length) parts.push(mods.join(', '));
+  return parts.filter(Boolean).join(' \u00b7 ') || '(sin nombre)';
+}
+// Resuelve una línea de venta de Square a un plato+presentación. Considera
+// Producto, Variante y MODIFICADORES: en Square la cerveza draft (estilo) y el
+// tamaño suelen venir como modificador o variante, no en Producto. Prueba de lo
+// más específico (producto+variante+modificador) a lo más general.
+function teoResolverVenta(producto, variante, modificadores){
+  const P = (producto||'').toString().trim();
+  const V = (variante||'').toString().trim();
+  const mods = teoModTokens(modificadores);
+  const modFull = mods.join(' ');
+  const tries = [];
+  if (P && V && modFull) tries.push(P+' '+V+' '+modFull);
+  if (P && modFull) tries.push(P+' '+modFull);
+  if (V && modFull) tries.push(V+' '+modFull);
+  mods.forEach(m => { if (P) tries.push(P+' '+m); });
+  mods.forEach(m => { if (V) tries.push(V+' '+m); });
+  if (P && V) tries.push(P+' '+V);
+  if (modFull) tries.push(modFull);
+  mods.forEach(m => tries.push(m));     // el modificador suele SER el producto (ej. estilo de cerveza)
+  if (V) tries.push(V);
+  if (P) tries.push(P);
+  for (const t of tries){ const k = claveNorm(t); if (k && TEO_VENTA_INDEX[k]) return TEO_VENTA_INDEX[k]; }
   return null;
 }
 
@@ -2453,19 +2481,20 @@ async function teoCargarVentasYConsumo(desde){
     const cant = numRef(r['Cantidad']); if (!cant) return;
     const prod = (r['Producto']||'').toString();
     const varte = (r['Variante']||'').toString();
+    const mods = (r['Modificadores']||'').toString();
     const tot = numRef(r['Total Línea']);
     TEO_COBERTURA.lineas++; TEO_COBERTURA.unidadesTotal += cant;
-    const hit = teoResolverVenta(prod, varte);
+    const hit = teoResolverVenta(prod, varte, mods);
     if (hit){
       const receta = TEO_RECETA_POR_PLATO[hit.platoId];
       if (receta){
         TEO_COBERTURA.lineasCubiertas++; TEO_COBERTURA.unidadesCubiertas += cant;
         teoExplotar(receta, cant * (hit.presCantidad||1), CONSUMO_TEO, new Set(), hit.platoNombre);
       } else {
-        teoSinReceta(prod || varte, cant, tot, 'sin_receta');
+        teoSinReceta(hit.platoNombre || teoNombreVenta(prod, varte, mods), cant, tot, 'sin_receta');
       }
     } else {
-      teoSinReceta(prod + (varte ? (' / ' + varte) : ''), cant, tot, 'sin_plato');
+      teoSinReceta(teoNombreVenta(prod, varte, mods), cant, tot, 'sin_plato');
     }
   });
 }
