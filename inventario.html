@@ -2345,6 +2345,7 @@ let TEO_RECETA_POR_PLATO = {};    // platoId -> receta
 let TEO_SUBRECETA = {};           // id -> subreceta
 let TEO_VENTA_INDEX = {};         // claveNorm(nombre de venta) -> {platoId, presCantidad, platoNombre}
 let TEO_PRODUCTOS_EN_RECETA = new Set(); // claveNorm(nombre) de productos usados por alguna receta
+let TEO_RECETAS_POR_PRODUCTO = {};        // claveNorm(nombre) -> [{nombre,tipo,cantidad,rendimiento,unidadRend}]
 let TEO_RECETAS_CARGADAS = false;
 
 let CONSUMO_TEO = {};             // claveNorm(producto) -> {unidades, platos:{nombre:units}}
@@ -2376,15 +2377,24 @@ async function teoCargarRecetas(){
       let ing = []; try { ing = JSON.parse(r['Ingredientes'] || '[]'); if (!Array.isArray(ing)) ing = []; } catch(e){ ing = []; }
       return { id:r['ID']||'', tipo: r['Tipo']==='subreceta'?'subreceta':'receta',
                nombre:(r['Nombre']||'').toString(), platoId:r['PlatoId']||'',
-               rendimiento: Number(r['Rendimiento'])||0, ingredientes:ing };
+               rendimiento: Number(r['Rendimiento'])||0, unidadRendimiento:(r['UnidadRendimiento']||'').toString(), ingredientes:ing };
     }).filter(r => r.id);
 
-    TEO_RECETA_POR_PLATO = {}; TEO_SUBRECETA = {}; TEO_PRODUCTOS_EN_RECETA = new Set();
+    const platoNombrePorId = {};
+    TEO_PLATOS.forEach(p => { platoNombrePorId[p.id] = p.nombre; });
+    TEO_RECETA_POR_PLATO = {}; TEO_SUBRECETA = {}; TEO_PRODUCTOS_EN_RECETA = new Set(); TEO_RECETAS_POR_PRODUCTO = {};
     TEO_RECETAS.forEach(r => {
       if (r.tipo==='receta' && r.platoId) TEO_RECETA_POR_PLATO[r.platoId] = r;
       if (r.tipo==='subreceta') TEO_SUBRECETA[r.id] = r;
+      const etiqueta = r.tipo==='subreceta' ? (r.nombre + ' (subreceta)') : (platoNombrePorId[r.platoId] || r.nombre || '(plato sin nombre)');
       (r.ingredientes||[]).forEach(ing => {
-        if (ing && ing.tipoFuente !== 'subreceta' && ing.ref) TEO_PRODUCTOS_EN_RECETA.add(claveNorm(ing.ref));
+        if (!ing || ing.tipoFuente === 'subreceta' || !ing.ref) return;
+        const k = claveNorm(ing.ref); if (!k) return;
+        TEO_PRODUCTOS_EN_RECETA.add(k);
+        (TEO_RECETAS_POR_PRODUCTO[k] = TEO_RECETAS_POR_PRODUCTO[k] || []).push({
+          nombre: etiqueta, tipo: r.tipo, cantidad: Number(ing.cantidad)||0,
+          rendimiento: r.rendimiento||0, unidadRend: r.unidadRendimiento||''
+        });
       });
     });
 
@@ -2530,6 +2540,14 @@ function teoCrearReceta(nombre){
   showToast('Creá/edití la receta para: ' + nombre, 'success');
 }
 
+// Despliega/oculta la fila con las recetas donde está registrado un producto.
+function teoToggleRecetas(id){
+  const r = document.getElementById(id); if (!r) return;
+  const abrir = r.style.display === 'none';
+  r.style.display = abrir ? 'table-row' : 'none';
+  const car = document.getElementById(id + '-car'); if (car) car.textContent = abrir ? '\u25be' : '\u25b8';
+}
+
 // ── Render de la tabla (usa los mapas ya calculados; no re-lee Sheets) ──
 function renderTeoricoTabla(){
   const cont = document.getElementById('teo-contenido');
@@ -2634,6 +2652,7 @@ function renderTeoricoTabla(){
   if (!areasOrden.length){ cont.innerHTML = '<div class="empty">Sin productos para mostrar con los filtros actuales.</div>'; return; }
 
   let totConsumoVal = 0;
+  let _ri = 0;
   let html = '<table style="width:100%;border-collapse:collapse;font-size:13px;">';
   html += `<thead><tr style="background:var(--teal-lt,#eef5f5);position:sticky;top:0;">
     <th style="padding:7px 8px;text-align:left;">Producto</th>
@@ -2651,13 +2670,19 @@ function renderTeoricoTabla(){
       html += `<tr style="background:#f5fafa;"><td colspan="7" style="padding:4px 8px 4px 16px;font-weight:600;color:var(--muted);">${escHtml(c)}</td></tr>`;
       grupos[a][c].sort((x,y)=> x.p.nombre.localeCompare(y.p.nombre)).forEach(row => {
         totConsumoVal += row.valConsumo;
+        const recs = TEO_RECETAS_POR_PRODUCTO[claveNorm(row.p.nombre)] || [];
+        const rid = 'teo-det-' + (_ri++);
         const badges = [];
         if (!row.enReceta) badges.push(`<button class="btn-sm" style="padding:1px 6px;font-size:11px;" onclick="teoCrearReceta(${JSON.stringify(row.p.nombre).replace(/"/g,'&quot;')})" title="Este producto no aparece en ninguna receta">sin receta ➕</button>`);
         if (row.pesoSinMl) badges.push('<span title="Producto por peso sin Contenido Envase (ml) en la ficha — compras/inicial pueden no estar en ml" style="font-size:11px;color:#b26a00;">⚠ sin ml/envase</span>');
         const inicialTxt = row.inicial==null ? '<span style="color:var(--muted);">—</span>' : fmtCant(row.inicial);
         const teoColor = row.teorico < 0 ? 'color:var(--red,#b23a3a);font-weight:600;' : '';
+        const caret = recs.length
+          ? `<span id="${rid}-car" onclick="teoToggleRecetas('${rid}')" title="Ver recetas donde se usa" style="cursor:pointer;user-select:none;color:var(--teal);font-weight:700;margin-right:6px;">\u25b8</span>`
+          : '<span style="display:inline-block;width:14px;"></span>';
+        const nRec = recs.length ? `<span style="font-size:11px;color:var(--muted);margin-left:6px;cursor:pointer;" onclick="teoToggleRecetas('${rid}')">(${recs.length} receta${recs.length===1?'':'s'})</span>` : '';
         html += `<tr style="border-bottom:1px solid #eef3f3;">
-          <td style="padding:5px 8px 5px 24px;">${escHtml(row.p.nombre)} ${badges.join(' ')}</td>
+          <td style="padding:5px 8px 5px 24px;">${caret}${escHtml(row.p.nombre)} ${badges.join(' ')}${nRec}</td>
           <td style="padding:5px 8px;color:var(--muted);">${escHtml(row.unidad)}</td>
           <td style="padding:5px 8px;text-align:right;">${inicialTxt}</td>
           <td style="padding:5px 8px;text-align:right;">${row.compras?fmtCant(row.compras):'<span style="color:var(--muted);">—</span>'}</td>
@@ -2665,6 +2690,18 @@ function renderTeoricoTabla(){
           <td style="padding:5px 8px;text-align:right;${teoColor}">${fmtCant(row.teorico)}</td>
           <td style="padding:5px 8px;text-align:right;color:var(--muted);">${row.valConsumo?teoColones(row.valConsumo):''}</td>
         </tr>`;
+        if (recs.length){
+          const items = recs.slice().sort((x,y)=>x.nombre.localeCompare(y.nombre)).map(x => {
+            const rend = x.rendimiento ? ` <span style="color:var(--muted);">· rinde ${fmtCant(x.rendimiento)} ${escHtml(x.unidadRend||'')}</span>` : '';
+            const tag = x.tipo==='subreceta' ? ' <span style="font-size:10px;color:var(--teal);">subreceta</span>' : '';
+            return `<li style="margin:1px 0;">${escHtml(x.nombre)}${tag} — <b>${fmtCant(x.cantidad)}</b> ${escHtml(row.unidad)}${rend}</li>`;
+          }).join('');
+          html += `<tr id="${rid}" style="display:none;background:#fafdfd;">
+            <td colspan="7" style="padding:4px 8px 8px 44px;">
+              <div style="font-size:12px;color:var(--muted);margin-bottom:2px;">Registrado en ${recs.length} receta${recs.length===1?'':'s'}:</div>
+              <ul style="margin:0;padding-left:18px;font-size:13px;">${items}</ul>
+            </td></tr>`;
+        }
       });
     });
   });
