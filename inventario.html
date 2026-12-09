@@ -2472,10 +2472,11 @@ function teoExplotar(receta, unidadesRend, acc, visto, platoNombre){
   });
 }
 
-function teoSinReceta(nombre, cant, tot, tipo){
+function teoSinReceta(nombre, cant, tot, tipo, fecha){
   const k = claveNorm(nombre) || String(nombre||'');
-  const o = TEO_SIN_RECETA[k] = TEO_SIN_RECETA[k] || { nombre:(nombre||'(sin nombre)'), unidades:0, total:0, tipo:tipo };
+  const o = TEO_SIN_RECETA[k] = TEO_SIN_RECETA[k] || { nombre:(nombre||'(sin nombre)'), unidades:0, total:0, tipo:tipo, porFecha:{} };
   o.unidades += cant; o.total += tot;
+  if (fecha){ const d = o.porFecha[fecha] = o.porFecha[fecha] || { unidades:0, total:0 }; d.unidades += cant; d.total += tot; }
   if (tipo === 'sin_receta') o.tipo = 'sin_receta'; // "hay plato, falta receta" pesa más que "sin plato"
 }
 
@@ -2501,10 +2502,10 @@ async function teoCargarVentasYConsumo(desde){
         TEO_COBERTURA.lineasCubiertas++; TEO_COBERTURA.unidadesCubiertas += cant;
         teoExplotar(receta, cant * (hit.presCantidad||1), CONSUMO_TEO, new Set(), hit.platoNombre);
       } else {
-        teoSinReceta(hit.platoNombre || teoNombreVenta(prod, varte, mods), cant, tot, 'sin_receta');
+        teoSinReceta(hit.platoNombre || teoNombreVenta(prod, varte, mods), cant, tot, 'sin_receta', f);
       }
     } else {
-      teoSinReceta(teoNombreVenta(prod, varte, mods), cant, tot, 'sin_plato');
+      teoSinReceta(teoNombreVenta(prod, varte, mods), cant, tot, 'sin_plato', f);
     }
   });
 }
@@ -2587,14 +2588,31 @@ function renderTeoricoTabla(){
   if (sinBox){
     if (!sin.length){ sinBox.innerHTML = ''; }
     else {
-      const filas = sin.slice(0,40).map(s => {
+      const filas = sin.slice(0,40).map((s, i) => {
+        const sid = 'teo-sr-' + i;
         const etq = s.tipo==='sin_receta' ? '<span style="font-size:11px;color:#b26a00;">(hay plato, falta receta)</span>' : '<span style="font-size:11px;color:var(--muted);">(sin plato)</span>';
-        return `<tr>
-          <td style="padding:5px 8px;">${escHtml(s.nombre)} ${etq}</td>
+        const fechas = Object.keys(s.porFecha||{}).sort((a,b)=>b.localeCompare(a));
+        const caret = fechas.length
+          ? `<span id="${sid}-car" onclick="teoToggleRecetas('${sid}')" title="Ver ventas por fecha" style="cursor:pointer;user-select:none;color:var(--teal);font-weight:700;margin-right:6px;">\u25b8</span>`
+          : '<span style="display:inline-block;width:14px;"></span>';
+        let fila = `<tr>
+          <td style="padding:5px 8px;">${caret}${escHtml(s.nombre)} ${etq}</td>
           <td style="padding:5px 8px;text-align:right;">${fmtCant(s.unidades)}</td>
           <td style="padding:5px 8px;text-align:right;">${teoColones(s.total)}</td>
           <td style="padding:5px 8px;text-align:right;"><button class="btn-sm" onclick="teoCrearReceta(${JSON.stringify(s.nombre).replace(/"/g,'&quot;')})">➕ Crear receta</button></td>
         </tr>`;
+        if (fechas.length){
+          const det = fechas.map(fch => {
+            const d = s.porFecha[fch];
+            return `<tr style="background:#fff;"><td style="padding:3px 8px 3px 28px;color:var(--muted);">${escHtml(fch)}</td>
+              <td style="padding:3px 8px;text-align:right;">${fmtCant(d.unidades)}</td>
+              <td style="padding:3px 8px;text-align:right;">${teoColones(d.total)}</td><td></td></tr>`;
+          }).join('');
+          fila += `<tr id="${sid}" style="display:none;"><td colspan="4" style="padding:0;">
+            <table style="width:100%;border-collapse:collapse;font-size:12px;background:#fafdfd;">
+              <tbody>${det}</tbody></table></td></tr>`;
+        }
+        return fila;
       }).join('');
       sinBox.innerHTML = `<details style="margin-bottom:12px;border:1px solid var(--red,#e0b4b4);border-radius:8px;overflow:hidden;" open>
         <summary style="padding:10px 12px;background:#fdf0f0;cursor:pointer;font-weight:600;color:var(--red,#b23a3a);">⚠ ${sin.length} producto(s) vendido(s) sin receta — su consumo no se está descontando</summary>
