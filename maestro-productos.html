@@ -459,8 +459,8 @@ select{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/
 <div class="card">
   <div class="card-title-row"><p class="card-title">Matriz de kioskos</p></div>
   <p style="font-size:12.5px;color:var(--muted);margin-bottom:1rem">
-    Marcá en qué kioskos se vende cada producto — una fila por producto (los "Aplica: Sí"),
-    una columna por kiosko. Si un producto queda marcado en <b>todos</b> los kioskos se guarda como
+    Marcá en qué kioskos se vende cada producto — una fila por producto del <b>Catálogo</b>
+    (Productos Estándar activos), una columna por kiosko. Si un producto queda marcado en <b>todos</b> los kioskos se guarda como
     "Todos" (incluye los que abran después). Los cambios se acumulan y <b>nada se guarda</b> hasta
     que apretés Guardar.
   </p>
@@ -1289,13 +1289,16 @@ async function cargarProductosEstandar() {
       rendimiento: r['Rendimiento (%)'] || '',
       pesoEmpaque: r['Peso empaque (g)'] || '',
       presentacionCompra: r['Presentación de compra'] || '',
-      imagenUrl: r['Imagen URL'] || ''
+      imagenUrl: r['Imagen URL'] || '',
+      kioskos: r['Kioskos'] || ''
     })).filter(p => p.id || p.nombre);
   } catch (e) { PRODUCTOS_ESTANDAR = []; }
   poblarSelectsPe();
   renderProductosEstandar();
   renderAsociacion();
   renderSinAsociar();
+  MX_CONSTRUIDO = false;
+  renderMatriz();
 }
 
 function poblarSelectsPe() {
@@ -2455,11 +2458,13 @@ function mxNorm(s){ return (s||'').toString().trim().toLowerCase(); }
 function construirMatrizEstado(){
   MX_ESTADO = new Map();
   MX_DIRTY = new Set();
-  const candidatos = MAESTRO.filter(m => m.aplica === 'Sí');
-  const grupos = agruparFichas(candidatos);
   const knorm = KIOSKOS.map(mxNorm);
-  grupos.forEach(g => {
-    const str = (g.rep.kioskosFicha || '').trim();
+  // La matriz se alimenta del Catálogo (Productos Estándar), solo los activos.
+  // Nombre y categoría salen del producto estándar curado; la asignación de
+  // kioskos se guarda en la propia hoja Productos_Estandar (columna "Kioskos").
+  const catalogo = (PRODUCTOS_ESTANDAR || []).filter(p => p.activo === 'Sí');
+  catalogo.forEach(p => {
+    const str = (p.kioskos || '').trim();
     let set;
     if (!str || str.toLowerCase() === 'todos') {
       set = new Set(KIOSKOS);
@@ -2468,7 +2473,7 @@ function construirMatrizEstado(){
       set = new Set();
       KIOSKOS.forEach((k,i) => { if (lista.includes(knorm[i])) set.add(k); });
     }
-    MX_ESTADO.set(g.key, { clave: g.rep.clave, nombre: g.nombre, categoria: g.rep.categoriaProducto || g.rep.categoria || '', kioskos: set });
+    MX_ESTADO.set(String(p.id), { id: p.id, nombre: p.nombre, categoria: p.categoria || '', kioskos: set });
   });
   const sel = document.getElementById('mx-filtro-cat');
   if (sel) {
@@ -2517,7 +2522,7 @@ function renderMatriz(){
   const cat = (document.getElementById('mx-filtro-cat')||{}).value || '';
 
   let filas = Array.from(MX_ESTADO.entries());
-  if (!filas.length){ cont.innerHTML = '<div class="empty-state">No hay productos con "Aplica: Sí". Confirmá nombres en Homologación primero.</div>'; return; }
+  if (!filas.length){ cont.innerHTML = '<div class="empty-state">El catálogo de Productos Estándar está vacío. Agregá productos en la pestaña "4 · Catálogo" primero.</div>'; return; }
   filas = filas.filter(([key,v]) => {
     if (cat && v.categoria !== cat) return false;
     if (q && !mxNorm(v.nombre).includes(q)) return false;
@@ -2652,11 +2657,11 @@ async function guardarMatriz(){
   try {
     const cambios = Array.from(MX_DIRTY).map(key => {
       const v = MX_ESTADO.get(key);
-      return v ? { clave: v.clave, kioskos: mxValor(v.kioskos) } : null;
-    }).filter(c => c && c.clave);
-    const r = await postAP({ modulo: 'maestro_guardar_kioskos_lote', cambios });
-    showToast(`Guardado ✓ — ${r.grupos} producto(s)`);
-    await cargarMaestro();
+      return v ? { id: v.id, kioskos: mxValor(v.kioskos) } : null;
+    }).filter(c => c && c.id);
+    const r = await postAP({ modulo: 'pe_guardar_kioskos_lote', cambios });
+    showToast(`Guardado ✓ — ${r.guardados} producto(s)`);
+    await cargarProductosEstandar();
   } catch (e) {
     showToast('No se pudo guardar — ' + e.message, 'error');
   } finally {
@@ -3276,7 +3281,24 @@ function aplicarDeepLinkPeAsoc() {
   } catch (e) {}
 }
 
-cargarProductosEstandar().then(function(){ aplicarDeepLinkPe(); aplicarDeepLinkPeAsoc(); });
+// Deep-link desde Menú y Recetas (botón "+ Nuevo producto estándar" de la
+// ficha): ?penuevo=1 abre la pestaña "4 · Catálogo" con el formulario de nuevo
+// producto estándar abierto. Si trae un nombre (?penuevo=<nombre>) lo prellena.
+function aplicarDeepLinkPeNuevo() {
+  try {
+    var params = new URLSearchParams(location.search);
+    if (!params.has('penuevo')) return;
+    var nombre = params.get('penuevo') || '';
+    if (nombre === '1') nombre = '';
+    if (typeof switchTab === 'function') switchTab('catalogo');
+    var f = document.getElementById('pe-form');
+    if (f && !f.classList.contains('open') && typeof togglePeForm === 'function') togglePeForm();
+    if (nombre) { var n = document.getElementById('pe-nombre'); if (n) n.value = nombre; }
+    if (f && f.scrollIntoView) f.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  } catch (e) {}
+}
+
+cargarProductosEstandar().then(function(){ aplicarDeepLinkPe(); aplicarDeepLinkPeAsoc(); aplicarDeepLinkPeNuevo(); });
 cargarDesgloseArchivos();
 </script>
 </body>
