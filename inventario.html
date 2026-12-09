@@ -848,11 +848,14 @@ function subioSinCompra(p){
     return (abierto > antEnUso*1.02) && (abierto - antEnUso > PISO_ML);
   }
 
-  // Unitario: comparar el TOTAL (completos + en uso) para no marcar como subida
-  // el simple paso de una unidad de 'completo' a 'en uso'.
-  const totalNow = cerrado + abierto;
-  const totalAnt = antCompletos + antEnUso;
-  return (totalNow > totalAnt*1.02) && (totalNow - totalAnt > 1);
+  // Unitario: la cantidad 'en uso' es SIEMPRE una fracción de UNA unidad
+  // abierta (< 1 completa). Por eso una baja en las unidades completas nunca
+  // es señal de subida: abrir una completa que ya se tenía explica cualquier
+  // 'en uso'. Solo alertar si las completas NO bajaron y el 'en uso' subió de
+  // verdad (2% + piso absoluto por el ruido del conteo).
+  if (cerrado < antCompletos - 1e-9) return false;
+  const PISO_UNI = 0.10; // 10% de una unidad de tolerancia en 'en uso'
+  return (abierto > antEnUso*1.02) && (abierto - antEnUso > PISO_UNI);
 }
 // Listas para el panel de acceso rápido
 function productosCompradoSinContar(){
