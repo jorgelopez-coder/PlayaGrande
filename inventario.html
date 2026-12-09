@@ -204,6 +204,7 @@ input[type="date"]:focus{border-color:var(--teal)}
           <option value="familia">Agrupar por familia</option>
           <option value="area_categoria">Área → Categoría</option>
         </select>
+        <button type="button" class="btn-sec" onclick="abrirModalAgregarProducto()" title="Agregar un producto del catálogo que no esté asignado a este kiosko">➕ Agregar producto</button>
       </div>
 
       <div id="alertas-toma"></div>
@@ -276,6 +277,20 @@ input[type="date"]:focus{border-color:var(--teal)}
       </div>
     </div>
     <div id="reporte-modal-body" style="padding:22px 20px;max-height:72vh;overflow:auto;"></div>
+  </div>
+</div>
+
+<div id="modal-agregar-prod" style="display:none;position:fixed;inset:0;z-index:200;background:rgba(28,58,40,.45);align-items:flex-start;justify-content:center;padding:40px 16px;overflow:auto;">
+  <div style="background:#fff;border-radius:12px;max-width:560px;width:100%;box-shadow:0 10px 40px rgba(0,0,0,.25);">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 18px;border-bottom:1px solid var(--border);">
+      <div style="font-weight:700;color:var(--teal);">➕ Agregar producto del catálogo</div>
+      <button type="button" class="btn-sm" onclick="cerrarModalAgregarProducto()">✕ Cerrar</button>
+    </div>
+    <div style="padding:14px 18px;">
+      <div style="font-size:12px;color:var(--muted);margin-bottom:10px;">Productos del catálogo (Producto Estándar) que no están asignados a este kiosko en la matriz. Al agregarlos se suman solo a esta toma, sin cambiar la asignación del Maestro.</div>
+      <input type="text" id="s-agregar-prod" placeholder="Buscar producto, área o categoría…" style="width:100%;box-sizing:border-box;margin-bottom:8px;padding:9px 12px;border:1px solid var(--border);border-radius:8px;font-size:13px;outline:none;" oninput="renderListaAgregarProducto()">
+      <div id="lista-agregar-prod" style="max-height:52vh;overflow:auto;"></div>
+    </div>
   </div>
 </div>
 
@@ -604,17 +619,13 @@ async function cargarMaestroProductos() {
       const _pesoEmp = (r['Peso empaque (g)']!=='' && r['Peso empaque (g)']!=null && !isNaN(parseFloat(r['Peso empaque (g)']))) ? parseFloat(r['Peso empaque (g)']) : '';
       const _esPeso  = !!itemPeso || (_densCat !== null);
 
-      // Aplicabilidad por kiosko: unión de los ítems asociados. Si alguno
-      // aplica a "Todos" (o no trae kioskos), o no hay ítems, aplica a todos.
-      let kioskosTxt = '';
-      if (items.length) {
-        const todos = items.some(it => !it.kioskosTxt || /^todos$/i.test(it.kioskosTxt.trim()));
-        if (!todos) {
-          const set = new Set();
-          items.forEach(it => it.kioskosTxt.split(',').map(s=>s.trim()).filter(Boolean).forEach(k=>set.add(k)));
-          kioskosTxt = [...set].join(', ');
-        }
-      }
+      // Aplicabilidad por kiosko: sale de la columna "Kioskos" del Producto
+      // Estándar (hoja Productos_Estandar), que administra la Matriz de kioskos
+      // en maestro-productos.html. Vacío o "Todos" = aplica a todos los kioskos
+      // (incluye los que abran después). Si queda en blanco porque el backend
+      // de la matriz aún no se desplegó, el producto aparece en todos los
+      // kioskos — nunca se esconde por esto. Ver project_matriz_kioskos.
+      const kioskosTxt = (r['Kioskos']||'').toString().trim();
 
       lista.push({
         id:            nombre,  // identidad = Nombre (= Nombre Estándar puente): no rompe tomas guardadas ni órdenes
@@ -639,7 +650,19 @@ async function cargarMaestroProductos() {
   actualizarProductosDelKiosko();
 }
 function actualizarProductosDelKiosko() {
-  productos = kioskoActual ? MAESTRO_PRODUCTOS.filter(p => productoAplicaKiosko(p, kioskoActual)) : [];
+  const base = kioskoActual ? MAESTRO_PRODUCTOS.filter(p => productoAplicaKiosko(p, kioskoActual)) : [];
+  // Productos agregados a mano a la toma activa: están en el catálogo
+  // (Producto Estándar) pero NO asignados a este kiosko en la matriz. Se
+  // suman solo para la toma en curso, sin cambiar la asignación del Maestro.
+  if (tomaActual && Array.isArray(tomaActual.extras) && tomaActual.extras.length) {
+    const yaIds = new Set(base.map(p => p.id));
+    tomaActual.extras.forEach(eid => {
+      if (yaIds.has(eid)) return;
+      const p = MAESTRO_PRODUCTOS.find(x => x.id === eid);
+      if (p) { base.push(p); yaIds.add(eid); }
+    });
+  }
+  productos = base;
   const areas = [...new Set(productos.map(p=>p.area).filter(Boolean))].sort();
   const selA  = document.getElementById('f-actual-area');
   if (selA) selA.innerHTML = '<option value="">Todas las áreas</option>' + areas.map(a=>`<option>${escHtml(a)}</option>`).join('');
@@ -912,6 +935,7 @@ function iniciaNuevaToma() {
     fecha_toma:   fechaHoy,
     estado:       'en_proceso',
     lineas:       {},  // { nombreProducto: { cerrado, abierto } }
+    extras:       [],  // ids de catálogo agregados a mano (no asignados al kiosko)
     valor_total:  0,
   };
 
@@ -1719,6 +1743,55 @@ function abrirModalReporte(html, asunto, idToma){
 }
 function cerrarModalReporte(){ document.getElementById('modal-reporte').style.display = 'none'; }
 
+// ── AGREGAR PRODUCTO DEL CATÁLOGO A LA TOMA (manual) ───────────────
+// Suma a la toma activa un Producto Estándar del catálogo que no está
+// asignado a este kiosko en la Matriz de kioskos. NO cambia la asignación
+// del Maestro: el producto queda solo en esta toma (tomaActual.extras).
+function abrirModalAgregarProducto(){
+  if (!tomaActual){ showToast('Primero abrí o iniciá una toma.','error'); return; }
+  const inp = document.getElementById('s-agregar-prod'); if (inp) inp.value = '';
+  renderListaAgregarProducto();
+  document.getElementById('modal-agregar-prod').style.display = 'flex';
+  setTimeout(function(){ try{ document.getElementById('s-agregar-prod').focus(); }catch(e){} }, 50);
+}
+function cerrarModalAgregarProducto(){ document.getElementById('modal-agregar-prod').style.display = 'none'; }
+function renderListaAgregarProducto(){
+  const cont = document.getElementById('lista-agregar-prod');
+  if (!cont) return;
+  const busq = (document.getElementById('s-agregar-prod').value||'').toLowerCase().trim();
+  const yaIds = new Set(productos.map(p=>p.id));  // ya visibles en la toma (asignados + extras)
+  let lista = MAESTRO_PRODUCTOS.filter(p => !yaIds.has(p.id));
+  if (busq) lista = lista.filter(p =>
+    (p.nombre||'').toLowerCase().includes(busq) ||
+    (p.categoria||'').toLowerCase().includes(busq) ||
+    (p.area||'').toLowerCase().includes(busq)
+  );
+  if (!lista.length){
+    cont.innerHTML = '<div class="empty" style="padding:24px;">'+(busq?'Ningún producto del catálogo coincide con la búsqueda.':'Todos los productos del catálogo ya están en la toma.')+'</div>';
+    return;
+  }
+  const tope = lista.length > 100;
+  cont.innerHTML = lista.slice(0,100).map(p => `
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 6px;border-bottom:1px solid var(--border);">
+      <div style="min-width:0;">
+        <div style="font-weight:600;font-size:13px;">${escHtml(p.nombre)}</div>
+        <div style="font-size:11px;color:var(--muted);">${escHtml(p.area||'Sin área')} · ${escHtml(p.categoria||'Sin categoría')}</div>
+      </div>
+      <button type="button" class="btn-sm" style="color:#fff;background:var(--teal);border-color:var(--teal);font-weight:600;flex-shrink:0;" onclick="agregarProductoAToma('${escJs(p.id)}')">+ Agregar</button>
+    </div>`).join('') + (tope ? '<div style="padding:10px 6px;font-size:11px;color:var(--muted);">Mostrando los primeros 100. Afiná la búsqueda para ver más.</div>' : '');
+}
+function agregarProductoAToma(id){
+  if (!tomaActual) return;
+  if (!Array.isArray(tomaActual.extras)) tomaActual.extras = [];
+  if (!tomaActual.extras.includes(id)) tomaActual.extras.push(id);
+  saveTomas(tomas);
+  actualizarProductosDelKiosko();
+  renderActual();
+  renderListaAgregarProducto();
+  const p = MAESTRO_PRODUCTOS.find(x=>x.id===id);
+  showToast((p?('"'+p.nombre+'"'):'Producto')+' agregado a la toma','success');
+}
+
 function imprimirReporte(){
   const html = REPORTE_MODAL_STATE ? REPORTE_MODAL_STATE.html : document.getElementById('reporte-modal-body').innerHTML;
   const w = window.open('', '_blank');
@@ -1904,6 +1977,7 @@ function renderListaTomas() {
 function abrirToma() {
   tomaActual = tomas.find(t => t.estado === 'en_proceso' && t.kiosko === kioskoActual);
   if (!tomaActual) return;
+  actualizarProductosDelKiosko();  // incluir extras agregados a mano a esta toma
   document.getElementById('tab-btn-actual').style.display = 'block';
   switchTab('actual', document.getElementById('tab-btn-actual'));
   renderActualMeta();
@@ -2144,7 +2218,7 @@ function reabrirTomaHist(tomaId){
     if (cerrado) obj.cerrado = cerrado;
     if (abierto){
       obj.abierto = abierto;
-      const p = productos.find(x=>x.id===nombre);
+      const p = MAESTRO_PRODUCTOS.find(x=>x.id===nombre);
       if (p && p.tipoControl==='peso'){
         // Reproduce el total en uso con un pesaje "Reapertura" (tara 0), para
         // que la celda de pesos muestre el valor preservado y no se pierda al
@@ -2156,6 +2230,14 @@ function reabrirTomaHist(tomaId){
     if (Object.keys(obj).length) lineas[nombre] = obj;
   });
 
+  // Líneas de la toma cuyo producto existe en el catálogo pero ya NO está
+  // asignado a este kiosko en la matriz (o se había agregado a mano): se
+  // preservan como extras para que vuelvan a mostrarse al reabrir.
+  const extras = Object.keys(lineas).filter(nombre =>
+    MAESTRO_PRODUCTOS.some(p => p.id === nombre) &&
+    !MAESTRO_PRODUCTOS.some(p => p.id === nombre && productoAplicaKiosko(p, kioskoActual))
+  );
+
   tomas = tomas.filter(x => x.id !== t.id);
   tomaActual = {
     id: t.id, kiosko: kioskoActual,
@@ -2163,12 +2245,14 @@ function reabrirTomaHist(tomaId){
     fecha_toma: t.fecha || fechaHoy,
     estado: 'en_proceso',
     lineas,
+    extras,
     valor_total: 0,
     reabierta: true,
   };
   tomas.unshift(tomaActual);
   saveTomas(tomas);
 
+  actualizarProductosDelKiosko();  // incluir extras preservados de la toma reabierta
   document.getElementById('tab-btn-actual').style.display = 'block';
   switchTab('actual', document.getElementById('tab-btn-actual'));
   renderActualMeta();
