@@ -148,7 +148,6 @@ input[type="date"]:focus{border-color:var(--teal)}
   <div class="tabs">
     <button class="tab active" onclick="switchTab('tomas',this)">Tomas</button>
     <button class="tab" id="tab-btn-actual" onclick="switchTab('actual',this)" style="display:none;">Toma actual</button>
-    <button class="tab" onclick="switchTab('historial',this)">Historial</button>
     <button class="tab" onclick="switchTab('teorico',this)">Inventario teórico</button>
   </div>
 
@@ -220,16 +219,6 @@ input[type="date"]:focus{border-color:var(--teal)}
 
       <div style="overflow-x:auto;" id="tabla-actual">
         <div class="empty"><span class="spinner"></span></div>
-      </div>
-    </div>
-  </div>
-
-  <!-- ══ TAB HISTORIAL ════════════════════════════════════════ -->
-  <div id="tab-historial" style="display:none;">
-    <div class="card">
-      <div class="card-head"><div class="card-title">Tomas finalizadas</div></div>
-      <div id="lista-historial">
-        <div class="empty">Seleccioná un kiosko.</div>
       </div>
     </div>
   </div>
@@ -1912,8 +1901,7 @@ async function finalizarToma() {
 
   tomaActual = null;
   document.getElementById('tab-btn-actual').style.display = 'none';
-  switchTab('historial', document.querySelectorAll('.tab')[2]);
-  renderListaTomas();
+  switchTab('tomas', document.querySelectorAll('.tab')[0]);
 
   if (repGenerado){
     abrirModalReporte(repGenerado.html, repGenerado.asunto, '');
@@ -1922,41 +1910,56 @@ async function finalizarToma() {
 }
 
 async function guardarTomaEnSheet(toma) {
-  const lineas = productos
-    .filter(p => toma.lineas[p.id])
-    .map(p => {
-      const l       = toma.lineas[p.id] || {};
-      const precioC = parseFloat(p.precio_sin_iva) || 0;
-      const precioU = parseFloat(p.costo) || 0;
-      const cerrado = parseFloat(l.cerrado) || 0;
-      const abierto = parseFloat(l.abierto) || 0;
-      const valC    = cerrado * precioC;
-      const valA    = abierto * precioU;
-      // Detalle de pesajes (un envase abierto = una fila) para evidencia en
-      // HISTORIAL_pesajes — no afecta el total, que ya viene sumado en
-      // "abierto" (ver recalcAbierto en la toma).
-      const pesajes = (p.tipoControl === 'peso' ? (l.pesajes||[]) : [])
-        .filter(pj => pj && pj.brutoG !== '' && pj.brutoG !== undefined)
-        .map(pj => ({
-          marca: pj.marca || '',
-          bruto_g: parseFloat(pj.brutoG) || 0,
-          tara_g: parseFloat(pj.taraG) || 0,
-          neto_ml: (() => { const n = netoPesaje(p, pj); return n === '' ? 0 : Math.round(n); })(),
-        }));
-      return {
-        nombre:       p.nombre,
-        area:         p.area || '',
-        categoria:    p.categoria || '',
-        unidad:       p.unidad || '',
-        presentacion: [p.presentacion, p.tamano].filter(Boolean).join(' '),
-        precio_sin_iva: precioC,
-        cerrado, abierto,
-        val_cerrado: valC,
-        val_abierto: valA,
-        valor: valC + valA,
-        pesajes,
-      };
-    });
+  // Fuente de verdad = las líneas contadas (toma.lineas, llave = id de Producto
+  // Estándar). Resolvemos la ficha contra el catálogo del kiosko (productos) y,
+  // si no está, contra el Maestro completo (MAESTRO_PRODUCTOS), para NO perder
+  // una línea contada porque el catálogo del kiosko no la tenga cargada.
+  const idsContados = Object.keys(toma.lineas || {});
+  const noResueltos = [];
+  const lineas = idsContados.map(id => {
+    const p = productos.find(x => x.id === id) ||
+              MAESTRO_PRODUCTOS.find(x => x.id === id) || null;
+    if (!p) { noResueltos.push(id); return null; }
+    const l       = toma.lineas[id] || {};
+    const precioC = parseFloat(p.precio_sin_iva) || 0;
+    const precioU = parseFloat(p.costo) || 0;
+    const cerrado = parseFloat(l.cerrado) || 0;
+    const abierto = parseFloat(l.abierto) || 0;
+    const valC    = cerrado * precioC;
+    const valA    = abierto * precioU;
+    const pesajes = (p.tipoControl === 'peso' ? (l.pesajes||[]) : [])
+      .filter(pj => pj && pj.brutoG !== '' && pj.brutoG !== undefined)
+      .map(pj => ({
+        marca: pj.marca || '',
+        bruto_g: parseFloat(pj.brutoG) || 0,
+        tara_g: parseFloat(pj.taraG) || 0,
+        neto_ml: (() => { const n = netoPesaje(p, pj); return n === '' ? 0 : Math.round(n); })(),
+      }));
+    return {
+      nombre:       p.nombre,
+      area:         p.area || '',
+      categoria:    p.categoria || '',
+      unidad:       p.unidad || '',
+      presentacion: [p.presentacion, p.tamano].filter(Boolean).join(' '),
+      precio_sin_iva: precioC,
+      cerrado, abierto,
+      val_cerrado: valC,
+      val_abierto: valA,
+      valor: valC + valA,
+      pesajes,
+    };
+  }).filter(Boolean);
+
+  // Guarda de integridad: el backend REEMPLAZA todas las filas de la Toma ID,
+  // así que enviar un subconjunto sobrescribiría el conteo bueno con uno
+  // parcial. Si el catálogo aún no cargó y por eso hay líneas contadas sin
+  // resolver, abortamos (causa del caso en que una toma de 27 productos quedó
+  // con 2 líneas en el Sheet).
+  if (noResueltos.length) {
+    throw new Error('El catálogo del kiosko aún no cargó completo (' +
+      noResueltos.length + ' de ' + idsContados.length +
+      ' productos contados sin resolver). Esperá a que cargue y reintentá para no guardar un conteo parcial.');
+  }
 
   const payload = {
     modulo:          'inventario',
@@ -1983,27 +1986,153 @@ async function guardarTomaEnSheet(toma) {
   return out;
 }
 
-// ── RENDER LISTA TOMAS ────────────────────────────────────────────
-function renderListaTomas() {
-  const cont = document.getElementById('lista-tomas');
-  if (!kioskoActual) { cont.innerHTML = '<div class="empty">Seleccioná un kiosko.</div>'; return; }
-  const todas = getTomas().filter(t => t.estado !== 'cancelada' && t.kiosko === kioskoActual);
-  if (!todas.length) { cont.innerHTML = '<div class="empty">Sin tomas registradas en ' + escHtml(kioskoActual) + '.</div>'; return; }
+// Re-guardar en el Sheet una toma finalizada que en el dispositivo tiene más
+// líneas que en el Sheet (recupera un conteo que se guardó parcial). No edita
+// el Sheet a mano: reusa guardarTomaEnSheet (el backend reemplaza las filas de
+// esa Toma ID). Guarda: no sube un conteo con menos líneas que el del Sheet.
+async function reguardarTomaEnSheet(tomaId){
+  const t = getTomas().find(x => x.id === tomaId && x.kiosko === kioskoActual);
+  if (!t){ showToast('Esta toma no está en este dispositivo; no se puede re-guardar desde aquí.','error'); return; }
+  const nLocal = t.lineas_contadas || Object.keys(t.lineas||{}).length || 0;
+  const sheet  = HIST_TOMAS[tomaId];
+  const nSheet = sheet ? sheet.lineas.length : 0;
+  if (nSheet > 0 && nLocal <= nSheet){
+    showToast('El Sheet ya tiene al menos tantas líneas como este dispositivo; no hace falta re-guardar.','error');
+    return;
+  }
+  if (!confirm('Re-guardar la toma ' + tomaId + ' en el Sheet con ' + nLocal + ' productos (reemplaza las ' + nSheet + ' líneas actuales)?')) return;
+  try {
+    const out = await guardarTomaEnSheet(t); // aborta solo si el catálogo no cargó
+    showToast('Toma re-guardada en el Sheet ✓ (' + (out.filas_escritas||nLocal) + ' líneas).','success');
+    renderListaTomas();
+  } catch(e){
+    showToast('No se pudo re-guardar: ' + e.message, 'error');
+  }
+}
 
-  cont.innerHTML = todas.map(t => {
-    const enProceso = t.estado === 'en_proceso';
-    const statusEl  = enProceso
-      ? `<span class="status-proceso">En proceso</span>`
-      : `<span class="status-fin">Finalizada</span>`;
-    const fecha = t.fecha_toma || t.fecha_inicio?.substring(0,10) || '—';
-    return `<div class="hist-item" onclick="${enProceso ? 'abrirToma()' : ''}">
-      <div>
-        <div style="font-weight:600;font-size:14px;">${escHtml(t.id)}</div>
-        <div style="font-size:12px;color:var(--muted);margin-top:2px;">Fecha: ${escHtml(fecha)} · ${t.lineas_contadas||0} productos contados</div>
+// ── RENDER LISTA DE TOMAS (unificada: dispositivo + Sheet) ─────────
+// Una sola lista por Toma ID: une las tomas del dispositivo (localStorage: en
+// proceso + finalizadas) con las finalizadas del Sheet (HISTORIAL_inventario).
+// Cada toma aparece UNA vez; las finalizadas se despliegan con detalle y
+// acciones (reabrir, Excel, PDF, reporte, y re-guardar si hay discrepancia).
+let LISTA_TOMAS_TOKEN = 0;
+async function renderListaTomas() {
+  const cont = document.getElementById('lista-tomas');
+  if (!cont) return;
+  if (!kioskoActual) { cont.innerHTML = '<div class="empty">Seleccioná un kiosko.</div>'; return; }
+  const token = ++LISTA_TOMAS_TOKEN;
+
+  // 1) Tomas del dispositivo (localStorage)
+  const locales = getTomas().filter(t => t.estado !== 'cancelada' && t.kiosko === kioskoActual);
+  const localPorId = {};
+  locales.forEach(t => { localPorId[t.id] = t; });
+
+  // 2) Tomas del Sheet (finalizadas) — mismo origen y dedupe que el historial
+  cont.innerHTML = '<div class="empty"><span class="spinner"></span> Cargando tomas…</div>';
+  let sheetPorId = {};
+  try {
+    if (!INVENTARIO_SHEET_ID || INVENTARIO_SHEET_ID.indexOf('TODO_') === 0) throw new Error('Sin Sheet configurado');
+    const rows = await gvizLoad(INVENTARIO_SHEET_ID, 'HISTORIAL_inventario');
+    if (token !== LISTA_TOMAS_TOKEN) return; // cambió el kiosko mientras cargaba
+    const tomasMap = {};
+    rows.filter(r => String(r['Kiosko']||'').trim().toLowerCase() === kioskoActual.toLowerCase()).forEach(r => {
+      const id = String(r['Toma ID']||'').trim();
+      if (!id) return;
+      if (!tomasMap[id]) tomasMap[id] = { id, fecha: String(r['Fecha toma']||'').trim(), lineasMap: {}, i:0 };
+      const prod = String(r['Producto']||'').trim();
+      const key = prod || ('__sinprod_' + (tomasMap[id].i++));
+      tomasMap[id].lineasMap[key] = r; // dedupe: última fila de cada producto
+    });
+    Object.values(tomasMap).forEach(t => {
+      sheetPorId[t.id] = { id:t.id, fecha:t.fecha, lineas:Object.values(t.lineasMap) };
+    });
+  } catch(e) {
+    sheetPorId = {}; // sin Sheet: seguimos solo con lo local
+  }
+  if (token !== LISTA_TOMAS_TOKEN) return;
+
+  // 3) Unión por Toma ID
+  HIST_TOMAS = {};
+  const repIds = new Set(getTomas().filter(x => x.reporte_html).map(x => x.id));
+  const ids = [...new Set([...Object.keys(localPorId), ...Object.keys(sheetPorId)])];
+  if (!ids.length) {
+    cont.innerHTML = '<div class="empty">Sin tomas registradas en ' + escHtml(kioskoActual) + '.</div>';
+    return;
+  }
+  // Orden: en proceso primero; luego por ID (fecha) descendente.
+  ids.sort((a,b) => {
+    const pa = localPorId[a] && localPorId[a].estado === 'en_proceso' ? 1 : 0;
+    const pb = localPorId[b] && localPorId[b].estado === 'en_proceso' ? 1 : 0;
+    if (pa !== pb) return pb - pa;
+    return b.localeCompare(a);
+  });
+
+  cont.innerHTML = ids.map(id => {
+    const loc   = localPorId[id];
+    const sheet = sheetPorId[id];
+    const enProceso = loc && loc.estado === 'en_proceso';
+    const fecha = (sheet && sheet.fecha) || (loc && (loc.fecha_toma || (loc.fecha_inicio||'').substring(0,10))) || '—';
+    const sid = slugIdInv(id);
+
+    // ── En proceso: abrir para continuar el conteo ──
+    if (enProceso) {
+      const nLoc = loc.lineas_contadas || Object.keys(loc.lineas||{}).length || 0;
+      return `<div class="hist-item" onclick="abrirToma()" style="cursor:pointer;">
+        <div>
+          <div style="font-weight:600;font-size:14px;">${escHtml(id)}</div>
+          <div style="font-size:12px;color:var(--muted);margin-top:2px;">Fecha: ${escHtml(fecha)} · ${nLoc} productos contados</div>
+        </div>
+        <div style="display:flex;align-items:center;gap:14px;">
+          <span class="status-proceso">En proceso</span>
+          <div style="font-family:var(--font-d);font-size:18px;font-weight:700;color:var(--teal);">${fmt(loc.valor_total||0)}</div>
+        </div>
+      </div>`;
+    }
+
+    // ── Finalizada: detalle del Sheet + acciones ──
+    const lineasSheet = (sheet && sheet.lineas) || [];
+    if (sheet) HIST_TOMAS[id] = sheet;
+    const nSheet = lineasSheet.length;
+    const nLocal = loc ? (loc.lineas_contadas || Object.keys(loc.lineas||{}).length || 0) : 0;
+    const total  = sheet ? sumaValorLineas(lineasSheet) : (loc ? (loc.valor_total||0) : 0);
+    const areas  = [...new Set(lineasSheet.map(l=>l['Área']||'Sin área'))].filter(Boolean);
+
+    // Discrepancia: el dispositivo tiene más líneas que el Sheet.
+    const discrepa = loc && nLocal > nSheet;
+    const badgeDisc = discrepa
+      ? `<span title="Este conteo tiene más productos en el dispositivo que en el Sheet" style="display:inline-block;padding:1px 8px;font-size:10px;font-weight:700;color:#991b1b;background:#fee2e2;border:1px solid #fca5a5;border-radius:999px;">⚠ Dispositivo: ${nLocal} · Sheet: ${nSheet}</span>`
+      : ``;
+
+    const subLabel = sheet
+      ? `${nSheet} líneas${areas.length ? ' · ' + escHtml(areas.join(', ')) : ''}`
+      : `${nLocal} productos (solo en este dispositivo, no está en el Sheet)`;
+
+    const botones = `<div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 2px;">
+      ${discrepa ? `<button type="button" class="btn-sm" style="color:#fff;background:#16a34a;border-color:#16a34a;" onclick="event.stopPropagation();reguardarTomaEnSheet('${escJs(id)}')">⤒ Re-guardar en Sheet (${nLocal})</button>` : ``}
+      ${sheet ? `<button type="button" class="btn-sm" style="color:var(--teal);border-color:var(--teal-lt);" onclick="event.stopPropagation();reabrirTomaHist('${escJs(id)}')">🔓 Reabrir conteo</button>
+      <button type="button" class="btn-sm" onclick="event.stopPropagation();descargarHistExcel('${escJs(id)}')">⤓ Excel</button>
+      <button type="button" class="btn-sm" onclick="event.stopPropagation();descargarHistPDF('${escJs(id)}')">⤓ PDF</button>` : ``}
+      ${repIds.has(id) ? `<button type="button" class="btn-sm" style="color:var(--teal);border-color:var(--teal-lt);" onclick="event.stopPropagation();abrirReporteGuardado('${escJs(id)}')">📄 Reporte gerencial</button>` : ``}
+    </div>`;
+
+    const detalle = sheet
+      ? histDetalleAgrupado(lineasSheet)
+      : `<div style="padding:8px 4px;color:var(--muted);font-size:12px;">Esta toma está finalizada en el dispositivo pero aún no se guardó en el Sheet. Usá \"Re-guardar en Sheet\" para subirla.</div>`;
+
+    return `<div style="border-bottom:1px solid var(--border);">
+      <div class="hist-item" onclick="toggleDetalleHist('det-${sid}')" style="cursor:pointer;">
+        <div>
+          <div style="font-weight:600;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">${escHtml(id)} ${badgeDisc}</div>
+          <div style="font-size:12px;color:var(--muted);">${escHtml(fecha)} · ${subLabel}</div>
+        </div>
+        <div style="display:flex;align-items:center;gap:14px;">
+          <span class="status-fin">Finalizada</span>
+          <div style="font-family:var(--font-d);font-size:18px;font-weight:700;color:var(--teal);">${fmtVal(total)}</div>
+        </div>
       </div>
-      <div style="display:flex;align-items:center;gap:14px;">
-        ${statusEl}
-        <div style="font-family:var(--font-d);font-size:18px;font-weight:700;color:var(--teal);">${fmt(t.valor_total||0)}</div>
+      <div id="det-${sid}" style="display:none;padding:0 1.25rem 1rem;">
+        ${botones}
+        ${detalle}
       </div>
     </div>`;
   }).join('');
@@ -2020,73 +2149,10 @@ function abrirToma() {
   cargarReferenciaToma();
 }
 
-// ── RENDER HISTORIAL ──────────────────────────────────────────────
-async function renderHistorial() {
-  const cont = document.getElementById('lista-historial');
-  if (!kioskoActual) { cont.innerHTML = '<div class="empty">Seleccioná un kiosko.</div>'; return; }
-  cont.innerHTML = '<div class="empty"><span class="spinner"></span> Cargando historial del Sheet…</div>';
-
-  let tomasSheet = [];
-  try {
-    if (!INVENTARIO_SHEET_ID || INVENTARIO_SHEET_ID.indexOf('TODO_') === 0) throw new Error('Sin Sheet configurado');
-    const rows = await gvizLoad(INVENTARIO_SHEET_ID, 'HISTORIAL_inventario');
-    const tomasMap = {};
-    rows.filter(r => String(r['Kiosko']||'').trim().toLowerCase() === kioskoActual.toLowerCase()).forEach(r => {
-      const id = String(r['Toma ID']||'').trim();
-      if (!id) return;
-      if (!tomasMap[id]) tomasMap[id] = { id, fecha: String(r['Fecha toma']||'').trim(), lineasMap: {}, i:0 };
-      // Dedupe defensivo: si una misma toma quedó escrita dos veces (doble
-      // envío / reintento del backend viejo), nos quedamos con la ÚLTIMA fila de
-      // cada producto, para no duplicar líneas ni inflar los totales.
-      const prod = String(r['Producto']||'').trim();
-      const key = prod || ('__sinprod_' + (tomasMap[id].i++));
-      tomasMap[id].lineasMap[key] = r;
-    });
-    tomasSheet = Object.values(tomasMap)
-      .map(t => ({ id:t.id, fecha:t.fecha, lineas:Object.values(t.lineasMap) }))
-      .sort((a,b) => b.id.localeCompare(a.id));
-  } catch(e) {
-    tomasSheet = getTomas().filter(t=>t.estado==='finalizada' && t.kiosko===kioskoActual).reverse().map(t => ({
-      id: t.id, fecha: t.fecha_toma, lineas: []
-    }));
-  }
-
-  if (!tomasSheet.length) {
-    cont.innerHTML = '<div class="empty">Sin tomas finalizadas en ' + escHtml(kioskoActual) + '.</div>';
-    return;
-  }
-
-  HIST_TOMAS = {};
-  const repIds = new Set(getTomas().filter(function(x){return x.reporte_html;}).map(function(x){return x.id;}));
-  cont.innerHTML = tomasSheet.map(t => {
-    HIST_TOMAS[t.id] = t;
-    const areas = [...new Set(t.lineas.map(l=>l['Área']||'Sin área'))].filter(Boolean);
-    const total = sumaValorLineas(t.lineas);
-    const sid = slugIdInv(t.id);
-    return `<div style="border-bottom:1px solid var(--border);">
-      <div class="hist-item" onclick="toggleDetalleHist('det-${sid}')">
-        <div>
-          <div style="font-weight:600;">${escHtml(t.id)}</div>
-          <div style="font-size:12px;color:var(--muted);">${escHtml(t.fecha)} · ${t.lineas.length} líneas · ${escHtml(areas.join(', '))}</div>
-        </div>
-        <div style="display:flex;align-items:center;gap:14px;">
-          <span class="status-fin">Finalizada</span>
-          <div style="font-family:var(--font-d);font-size:18px;font-weight:700;color:var(--teal);">${fmtVal(total)}</div>
-        </div>
-      </div>
-      <div id="det-${sid}" style="display:none;padding:0 1.25rem 1rem;">
-        <div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 2px;">
-          <button type="button" class="btn-sm" style="color:var(--teal);border-color:var(--teal-lt);" onclick="event.stopPropagation();reabrirTomaHist('${escJs(t.id)}')">🔓 Reabrir conteo</button>
-          <button type="button" class="btn-sm" onclick="event.stopPropagation();descargarHistExcel('${escJs(t.id)}')">⤓ Excel</button>
-          <button type="button" class="btn-sm" onclick="event.stopPropagation();descargarHistPDF('${escJs(t.id)}')">⤓ PDF</button>
-          ${repIds.has(t.id) ? `<button type="button" class="btn-sm" style="color:var(--teal);border-color:var(--teal-lt);" onclick="event.stopPropagation();abrirReporteGuardado('${escJs(t.id)}')">📄 Reporte gerencial</button>` : ``}
-        </div>
-        ${histDetalleAgrupado(t.lineas)}
-      </div>
-    </div>`;
-  }).join('');
-}
-
+// ── RENDER HISTORIAL (compat) ─────────────────────────────────────
+// El historial se fusionó dentro de la lista unificada de Tomas. Se mantiene
+// esta función como alias por si algún llamador viejo la invoca.
+async function renderHistorial() { return renderListaTomas(); }
 // Suma la valorización ('Valor total línea') de una lista de filas del historial.
 function sumaValorLineas(lineas){
   return lineas.reduce((a,l)=> a + (parseFloat(l['Valor total línea'])||0), 0);
@@ -2303,14 +2369,14 @@ function toggleDetalleHist(id) {
 
 // ── TABS ──────────────────────────────────────────────────────────
 function switchTab(tab, el) {
-  ['tomas','actual','historial','teorico'].forEach(t => {
+  ['tomas','actual','teorico'].forEach(t => {
     const d = document.getElementById('tab-'+t);
     if (d) d.style.display = t===tab ? 'block' : 'none';
   });
   document.querySelectorAll('.tab').forEach(t=>t.classList.remove('active'));
   if (el) el.classList.add('active');
+  if (tab==='tomas') { renderListaTomas(); }
   if (tab==='actual') { renderActualMeta(); renderActual(); }
-  if (tab==='historial') { renderHistorial(); }
   if (tab==='teorico') { if (TEO_KIOSKO_CALC===kioskoActual && !TEO_CARGANDO) renderTeoricoTabla(); else renderTeorico(); }
 }
 
