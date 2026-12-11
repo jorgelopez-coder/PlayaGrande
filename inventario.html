@@ -2259,6 +2259,7 @@ let CMP_TOMAS = [];             // [{id, fecha, lineas:[row...], total}]
 let CMP_KIOSKO_CARGADO = null;  // kiosko para el que está cargado CMP_TOMAS
 let CMP_CARGANDO = false;
 let CMP_RESULT = null;          // último resultado calculado (para filtrar/exportar)
+let CMP_CAT = {};               // claveNorm(nombre) -> {esPeso, cMl, unidad} del Maestro (convertir envases completos a su unidad)
 const CMP_TOL = 1e-6;
 
 const cmpNum = v => { const n = parseFloat(v); return isNaN(n) ? 0 : n; };
@@ -2271,12 +2272,23 @@ function cmpIndex(toma){
     if (!prod) return;
     const completos = cmpNum(l['Cant. completos']);
     const enUso     = cmpNum(l['Cant. en uso']);
-    idx[claveNorm(prod)] = {
+    const k = claveNorm(prod);
+    const info = CMP_CAT[k] || null;
+    const esPeso = info ? info.esPeso : false;
+    const cMl    = info ? info.cMl : 0;
+    // Cantidad total EN LA UNIDAD DE MEDIDA: para productos por peso cada envase
+    // completo se convierte a ml con su Contenido Envase (ej. 1 barril = 20.000 ml)
+    // y se suma lo pesado; para unitarios es completos + en uso. Mismo criterio
+    // que la pestaña Inventario teórico.
+    const cant = esPeso ? (completos*cMl + enUso) : (completos + enUso);
+    const unidad = esPeso ? 'ml' : (info && info.unidad ? info.unidad : String(l['Unidad']||'').trim());
+    idx[k] = {
       prod,
       area: (String(l['Área']||'').trim()) || 'Sin área',
       cat:  (String(l['Categoría']||'').trim()) || 'Sin categoría',
-      unidad: String(l['Unidad']||'').trim(),
-      completos, enUso, cant: completos + enUso,
+      unidad, esPeso, cMl,
+      completos, enUso, cant,
+      pesoSinMl: esPeso && !cMl,
       valor: cmpNum(l['Valor total línea'])
     };
   });
@@ -2302,6 +2314,11 @@ async function cmpCargarTomas(){
   CMP_CARGANDO = true; CMP_RESULT = null;
   selWrap.style.display='none';
   cont.innerHTML = '<div class="empty"><span class="spinner"></span> Cargando tomas finalizadas…</div>';
+  // Catálogo (tipo peso + contenido por envase) para expresar los envases
+  // completos en su unidad de medida (ml) al comparar.
+  if (!MAESTRO_PRODUCTOS.length){ try { await cargarMaestroProductos(); } catch(e){} }
+  CMP_CAT = {};
+  MAESTRO_PRODUCTOS.forEach(p=>{ CMP_CAT[claveNorm(p.nombre)] = { esPeso: p.tipoControl==='peso', cMl: p.contenidoMl||0, unidad: p.unidad||'' }; });
   let rows = [];
   try {
     if (!INVENTARIO_SHEET_ID || INVENTARIO_SHEET_ID.indexOf('TODO_')===0) throw new Error('Sin Sheet');
@@ -2354,6 +2371,9 @@ function calcularComparacion(){
     const rec = {
       prod:(b&&b.prod)||(a&&a.prod), area:(b&&b.area)||(a&&a.area),
       cat:(b&&b.cat)||(a&&a.cat), unidad:(b&&b.unidad)||(a&&a.unidad)||'',
+      esPeso:(b&&b.esPeso)||(a&&a.esPeso)||false,
+      pesoSinMl:(b&&b.pesoSinMl)||(a&&a.pesoSinMl)||false,
+      cMl:(b&&b.cMl)||(a&&a.cMl)||0,
       cantA:a?a.cant:0, cantB:b?b.cant:0, valA:a?a.valor:0, valB:b?b.valor:0,
       compA:a?a.completos:0, compB:b?b.completos:0, usoA:a?a.enUso:0, usoB:b?b.enUso:0
     };
@@ -2395,19 +2415,29 @@ function cmpDeltaBadge(d, money){
   return '<span style="color:'+color+';font-weight:600;white-space:nowrap;">'+arrow+' '+val+'</span>';
 }
 
+// Desglose del conteo de un lado (A/B) para el tooltip: cómo se formó la cantidad.
+function cmpBreakTxt(r, lado){
+  const comp = lado==='A'?r.compA:r.compB;
+  const uso  = lado==='A'?r.usoA:r.usoB;
+  if (r.esPeso) return fmtCant(comp)+' env. completos × '+fmtCant(r.cMl||0)+' ml + '+fmtCant(uso)+' ml en uso';
+  return fmtCant(comp)+' completos + '+fmtCant(uso)+' en uso';
+}
 function cmpRowProd(r, tipo){
-  const cantA = (tipo==='nue') ? '—' : fmtCant(r.cantA);
-  const cantB = (tipo==='sal') ? '—' : fmtCant(r.cantB);
+  const u = r.unidad ? (' '+escHtml(r.unidad)) : '';
+  const cantA = (tipo==='nue') ? '—' : (fmtCant(r.cantA)+u);
+  const cantB = (tipo==='sal') ? '—' : (fmtCant(r.cantB)+u);
   const valA  = (tipo==='nue') ? '—' : fmtVal(r.valA);
   const valB  = (tipo==='sal') ? '—' : fmtVal(r.valB);
-  const dCantCell = (tipo==='nue'||tipo==='sal') ? '' : cmpDeltaBadge(r.dCant,false);
+  const dCantCell = (tipo==='nue'||tipo==='sal') ? '' : (cmpDeltaBadge(r.dCant,false)+u);
   const dValCell  = cmpDeltaBadge(r.dVal,true);
-  const u = r.unidad ? (' '+escHtml(r.unidad)) : '';
+  const warn = r.pesoSinMl ? ' <span title="Producto por peso sin Contenido Envase (ml) en la ficha: los envases completos no se pueden convertir a ml — solo se compara lo pesado (en uso)." style="color:#b26a00;">⚠</span>' : '';
+  const tipA = (tipo!=='nue') ? ' title="A: '+escHtml(cmpBreakTxt(r,"A"))+'"' : '';
+  const tipB = (tipo!=='sal') ? ' title="B: '+escHtml(cmpBreakTxt(r,"B"))+'"' : '';
   return '<tr style="border-bottom:1px solid var(--border);">'
-    + '<td style="padding:5px 8px;font-size:12px;">'+escHtml(r.prod)+'</td>'
+    + '<td style="padding:5px 8px;font-size:12px;">'+escHtml(r.prod)+warn+'</td>'
     + '<td style="padding:5px 8px;font-size:11px;color:var(--muted);">'+escHtml(r.area)+' · '+escHtml(r.cat)+'</td>'
-    + '<td style="padding:5px 8px;text-align:right;font-size:12px;">'+cantA+u+'</td>'
-    + '<td style="padding:5px 8px;text-align:right;font-size:12px;">'+cantB+u+'</td>'
+    + '<td style="padding:5px 8px;text-align:right;font-size:12px;"'+tipA+'>'+cantA+'</td>'
+    + '<td style="padding:5px 8px;text-align:right;font-size:12px;"'+tipB+'>'+cantB+'</td>'
     + '<td style="padding:5px 8px;text-align:right;font-size:12px;">'+dCantCell+'</td>'
     + '<td style="padding:5px 8px;text-align:right;font-size:12px;color:var(--muted);">'+valA+'</td>'
     + '<td style="padding:5px 8px;text-align:right;font-size:12px;">'+valB+'</td>'
@@ -2471,6 +2501,10 @@ function cmpRenderHTML(res, filtro){
     + chip('■','sin cambio',res.sinCambio.length,'var(--muted)')
     + '</div>';
 
+  // Nota de unidades (si hay productos por peso)
+  const hayPeso = [res.aumentaron,res.disminuyeron,res.sinCambio,res.nuevos,res.salieron].some(arr=>arr.some(x=>x.esPeso));
+  if (hayPeso) html += '<div style="font-size:11px;color:var(--muted);margin:2px 0 8px;">Para productos por peso (licores, cerveza draft) la cantidad se expresa en <b>ml</b>: cada envase completo se convierte por su contenido (ej. 1 barril = 20.000 ml) y se suma lo pesado.</div>';
+
   // Análisis de valor: top movimientos + variación por área + mayores variaciones %
   const li = (r, key) => '<li style="display:flex;justify-content:space-between;gap:10px;padding:4px 0;font-size:12px;border-bottom:1px dashed var(--border);"><span>'+escHtml(r.prod)+'</span>'+cmpDeltaBadge(r[key],true)+'</li>';
   const topSube = res.aumentaron.slice(0,6).map(r=>li(r,'dVal')).join('') || '<li style="color:var(--muted);font-size:12px;padding:4px 0;">—</li>';
@@ -2488,7 +2522,8 @@ function cmpRenderHTML(res, filtro){
   const relevantes = res.aumentaron.concat(res.disminuyeron).filter(r=>isFinite(r.pCant)).sort((a,b)=>Math.abs(b.pCant)-Math.abs(a.pCant)).slice(0,8);
   const relRows = relevantes.map(r=>{
     const color = r.pCant>0?'#16a34a':'#dc2626';
-    return '<li style="display:flex;justify-content:space-between;gap:10px;padding:4px 0;font-size:12px;border-bottom:1px dashed var(--border);"><span>'+escHtml(r.prod)+' <span style="color:var(--muted);">('+fmtCant(r.cantA)+' → '+fmtCant(r.cantB)+')</span></span><span style="color:'+color+';font-weight:600;white-space:nowrap;">'+(r.pCant>0?'+':'−')+Math.abs(r.pCant).toFixed(0)+'%</span></li>';
+    const u = r.unidad ? (' '+escHtml(r.unidad)) : '';
+    return '<li style="display:flex;justify-content:space-between;gap:10px;padding:4px 0;font-size:12px;border-bottom:1px dashed var(--border);"><span>'+escHtml(r.prod)+' <span style="color:var(--muted);">('+fmtCant(r.cantA)+u+' → '+fmtCant(r.cantB)+u+')</span></span><span style="color:'+color+';font-weight:600;white-space:nowrap;">'+(r.pCant>0?'+':'−')+Math.abs(r.pCant).toFixed(0)+'%</span></li>';
   }).join('') || '<li style="color:var(--muted);font-size:12px;padding:4px 0;">—</li>';
 
   const panel = (titulo, contenido) => '<div style="flex:1;min-width:260px;background:#fff;border:1px solid var(--border);border-radius:10px;padding:10px 14px;">'
@@ -2521,8 +2556,9 @@ function descargarCompExcel(){
   if (!CMP_RESULT){ showToast('Primero elegí dos tomas para comparar.','error'); return; }
   const r = CMP_RESULT;
   const num = n => (Number(n)||0).toFixed(2);
-  const fila = (tipo, x) => '<tr><td>'+escHtml(tipo)+'</td><td>'+escHtml(x.prod)+'</td><td>'+escHtml(x.area)+'</td><td>'+escHtml(x.cat)+'</td>'
+  const fila = (tipo, x) => '<tr><td>'+escHtml(tipo)+'</td><td>'+escHtml(x.prod)+'</td><td>'+escHtml(x.area)+'</td><td>'+escHtml(x.cat)+'</td><td>'+escHtml(x.unidad||'')+'</td>'
     + '<td style="text-align:right;">'+num(x.cantA)+'</td><td style="text-align:right;">'+num(x.cantB)+'</td><td style="text-align:right;">'+num(x.dCant)+'</td>'
+    + '<td style="text-align:right;">'+num(x.compA)+'</td><td style="text-align:right;">'+num(x.usoA)+'</td><td style="text-align:right;">'+num(x.compB)+'</td><td style="text-align:right;">'+num(x.usoB)+'</td>'
     + '<td style="text-align:right;">'+num(x.valA)+'</td><td style="text-align:right;">'+num(x.valB)+'</td><td style="text-align:right;">'+num(x.dVal)+'</td></tr>';
   let filas='';
   r.aumentaron.forEach(x=>filas+=fila('Aumentó',x));
@@ -2530,7 +2566,7 @@ function descargarCompExcel(){
   r.nuevos.forEach(x=>filas+=fila('Nuevo',x));
   r.salieron.forEach(x=>filas+=fila('Dejó de contarse',x));
   r.sinCambio.forEach(x=>filas+=fila('Sin cambio',x));
-  const tabla = '<table border="1"><thead><tr><th>Tipo</th><th>Producto</th><th>Área</th><th>Categoría</th><th>Cant. '+escHtml(r.tA.id)+'</th><th>Cant. '+escHtml(r.tB.id)+'</th><th>Δ cant.</th><th>Valor '+escHtml(r.tA.id)+'</th><th>Valor '+escHtml(r.tB.id)+'</th><th>Δ valor</th></tr></thead><tbody>'+filas+'</tbody></table>';
+  const tabla = '<table border="1"><thead><tr><th>Tipo</th><th>Producto</th><th>Área</th><th>Categoría</th><th>Unidad</th><th>Cant. '+escHtml(r.tA.id)+'</th><th>Cant. '+escHtml(r.tB.id)+'</th><th>Δ cant.</th><th>Completos '+escHtml(r.tA.id)+'</th><th>En uso '+escHtml(r.tA.id)+'</th><th>Completos '+escHtml(r.tB.id)+'</th><th>En uso '+escHtml(r.tB.id)+'</th><th>Valor '+escHtml(r.tA.id)+'</th><th>Valor '+escHtml(r.tB.id)+'</th><th>Δ valor</th></tr></thead><tbody>'+filas+'</tbody></table>';
   const enc = '<h3>Ecosistema Kioskos — '+escHtml(kioskoActual)+'</h3><p>Comparación de tomas: '+escHtml(r.tA.id)+' ('+escHtml(r.tA.fecha)+') → '+escHtml(r.tB.id)+' ('+escHtml(r.tB.fecha)+')</p><p>Valorización: '+num(r.totalA)+' → '+num(r.totalB)+' (Δ '+num(r.totalB-r.totalA)+')</p>';
   const docu = '<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40"><head><meta charset="utf-8"></head><body>'+enc+tabla+'</body></html>';
   const blob = new Blob(['﻿', docu], { type:'application/vnd.ms-excel' });
