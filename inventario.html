@@ -149,6 +149,7 @@ input[type="date"]:focus{border-color:var(--teal)}
     <button class="tab active" onclick="switchTab('tomas',this)">Tomas</button>
     <button class="tab" id="tab-btn-actual" onclick="switchTab('actual',this)" style="display:none;">Toma actual</button>
     <button class="tab" onclick="switchTab('teorico',this)">Inventario teórico</button>
+    <button class="tab" onclick="switchTab('comparar',this)">Comparar tomas</button>
   </div>
 
   <!-- ══ TAB TOMAS (lista) ══════════════════════════════════════ -->
@@ -250,6 +251,38 @@ input[type="date"]:focus{border-color:var(--teal)}
       <div id="teo-cobertura"></div>
       <div id="teo-sinreceta"></div>
       <div style="overflow-x:auto;" id="teo-contenido"><div class="empty">Seleccioná un kiosko.</div></div>
+    </div>
+  </div>
+
+  <!-- ══ TAB COMPARAR TOMAS (variaciones) ═════════════════════ -->
+  <div id="tab-comparar" style="display:none;">
+    <div class="card">
+      <div class="card-head">
+        <div>
+          <div class="card-title">Comparar tomas</div>
+          <div style="font-size:12px;color:var(--muted);margin-top:4px;">Variaciones entre dos tomas finalizadas del mismo kiosko: qué subió, qué bajó, qué apareció o dejó de contarse.</div>
+        </div>
+        <button class="btn-sec" onclick="cmpRecargar()" title="Volver a leer las tomas finalizadas">↻ Recargar</button>
+      </div>
+
+      <div id="cmp-selectores" class="toolbar" style="display:none;align-items:flex-end;gap:12px;flex-wrap:wrap;">
+        <div style="display:flex;flex-direction:column;gap:3px;">
+          <label style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;">Toma base (anterior)</label>
+          <select class="filter-sel" id="cmp-sel-a" onchange="calcularComparacion()"></select>
+        </div>
+        <div style="align-self:center;color:var(--muted);font-size:18px;padding-bottom:4px;">→</div>
+        <div style="display:flex;flex-direction:column;gap:3px;">
+          <label style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;">Toma a comparar (posterior)</label>
+          <select class="filter-sel" id="cmp-sel-b" onchange="calcularComparacion()"></select>
+        </div>
+        <div class="search-wrap" style="margin-left:auto;">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <input type="text" class="search-input" id="cmp-search" placeholder="Buscar producto…" oninput="cmpAplicarFiltro()">
+        </div>
+        <button type="button" class="btn-sec" onclick="descargarCompExcel()">⤓ Excel</button>
+      </div>
+
+      <div id="cmp-contenido"><div class="empty">Seleccioná un kiosko.</div></div>
     </div>
   </div>
 
@@ -487,6 +520,7 @@ function alCambiarKiosko() {
   tomaActual = null;
   REF_TOMA={}; REF_COMPRAS={}; REF_META=null; REF_CARGANDO=false;
   TEO_KIOSKO_CALC = null;
+  CMP_KIOSKO_CARGADO = null;
   document.getElementById('tab-btn-actual').style.display = 'none';
   actualizarProductosDelKiosko();
   switchTab('tomas', document.querySelectorAll('.tab')[0]);
@@ -2215,6 +2249,294 @@ function histSubtotalRow(label, val, bg, fuerte){
   return `<tr style="background:${bg};"><td colspan="4" style="padding:5px 8px;text-align:right;font-size:11px;font-weight:${fuerte?'700':'600'};color:var(--muted);">${escHtml(label)}</td><td style="padding:5px 8px;text-align:right;font-weight:700;color:var(--teal);">${fmtVal(val)}</td></tr>`;
 }
 
+// ═══════════════════ COMPARAR TOMAS (variaciones) ═══════════════════
+// Compara dos tomas finalizadas del mismo kiosko producto por producto:
+// qué subió, qué bajó, qué se contó en una y no en la otra, más análisis de
+// valorización por área/categoría, top de movimientos y mayores variaciones %.
+// Todo client-side vía gviz (HISTORIAL_inventario), sin backend nuevo.
+// Reusa gvizLoad, claveNorm, fmtVal/fmtCant, INVENTARIO_SHEET_ID, kioskoActual.
+let CMP_TOMAS = [];             // [{id, fecha, lineas:[row...], total}]
+let CMP_KIOSKO_CARGADO = null;  // kiosko para el que está cargado CMP_TOMAS
+let CMP_CARGANDO = false;
+let CMP_RESULT = null;          // último resultado calculado (para filtrar/exportar)
+const CMP_TOL = 1e-6;
+
+const cmpNum = v => { const n = parseFloat(v); return isNaN(n) ? 0 : n; };
+
+// Índice por producto (clave normalizada) de una toma.
+function cmpIndex(toma){
+  const idx = {};
+  (toma.lineas||[]).forEach(l=>{
+    const prod = String(l['Producto']||'').trim();
+    if (!prod) return;
+    const completos = cmpNum(l['Cant. completos']);
+    const enUso     = cmpNum(l['Cant. en uso']);
+    idx[claveNorm(prod)] = {
+      prod,
+      area: (String(l['Área']||'').trim()) || 'Sin área',
+      cat:  (String(l['Categoría']||'').trim()) || 'Sin categoría',
+      unidad: String(l['Unidad']||'').trim(),
+      completos, enUso, cant: completos + enUso,
+      valor: cmpNum(l['Valor total línea'])
+    };
+  });
+  return idx;
+}
+
+async function renderComparar(){
+  const cont = document.getElementById('cmp-contenido');
+  const selWrap = document.getElementById('cmp-selectores');
+  if (!kioskoActual){ selWrap.style.display='none'; cont.innerHTML='<div class="empty">Seleccioná un kiosko.</div>'; return; }
+  if (CMP_KIOSKO_CARGADO===kioskoActual && CMP_TOMAS.length>=2){
+    if (!CMP_RESULT) calcularComparacion();
+    return;
+  }
+  if (!CMP_CARGANDO) await cmpCargarTomas();
+}
+
+function cmpRecargar(){ CMP_KIOSKO_CARGADO=null; CMP_RESULT=null; renderComparar(); }
+
+async function cmpCargarTomas(){
+  const cont = document.getElementById('cmp-contenido');
+  const selWrap = document.getElementById('cmp-selectores');
+  CMP_CARGANDO = true; CMP_RESULT = null;
+  selWrap.style.display='none';
+  cont.innerHTML = '<div class="empty"><span class="spinner"></span> Cargando tomas finalizadas…</div>';
+  let rows = [];
+  try {
+    if (!INVENTARIO_SHEET_ID || INVENTARIO_SHEET_ID.indexOf('TODO_')===0) throw new Error('Sin Sheet');
+    rows = await gvizLoad(INVENTARIO_SHEET_ID, 'HISTORIAL_inventario');
+  } catch(e){ rows = []; }
+  const map = {};
+  rows.filter(r => String(r['Kiosko']||'').trim().toLowerCase() === kioskoActual.toLowerCase()).forEach(r=>{
+    const id = String(r['Toma ID']||'').trim(); if (!id) return;
+    if (!map[id]) map[id] = { id, fecha:String(r['Fecha toma']||'').trim(), lineasMap:{}, i:0 };
+    const prod = String(r['Producto']||'').trim();
+    const key = prod || ('__sp_' + (map[id].i++));
+    map[id].lineasMap[key] = r; // dedupe: última fila de cada producto
+  });
+  CMP_TOMAS = Object.values(map).map(t=>{
+    const lineas = Object.values(t.lineasMap);
+    return { id:t.id, fecha:t.fecha, lineas, total: lineas.reduce((a,l)=>a+cmpNum(l['Valor total línea']),0) };
+  }).sort((a,b)=> b.id.localeCompare(a.id)); // ID descendente (más reciente primero)
+  CMP_KIOSKO_CARGADO = kioskoActual;
+  CMP_CARGANDO = false;
+
+  if (CMP_TOMAS.length < 2){
+    selWrap.style.display='none';
+    cont.innerHTML = '<div class="empty">Se necesitan al menos 2 tomas finalizadas en ' + escHtml(kioskoActual) + ' para comparar (hay ' + CMP_TOMAS.length + ').</div>';
+    return;
+  }
+  const opt = t => '<option value="'+escHtml(t.id)+'">'+escHtml(t.id)+(t.fecha?(' · '+escHtml(t.fecha)):'')+'</option>';
+  const selA = document.getElementById('cmp-sel-a');
+  const selB = document.getElementById('cmp-sel-b');
+  selA.innerHTML = CMP_TOMAS.map(opt).join('');
+  selB.innerHTML = CMP_TOMAS.map(opt).join('');
+  selB.value = CMP_TOMAS[0].id; // más reciente
+  selA.value = CMP_TOMAS[1].id; // anterior
+  selWrap.style.display='flex';
+  calcularComparacion();
+}
+
+function calcularComparacion(){
+  const cont = document.getElementById('cmp-contenido');
+  const tA = CMP_TOMAS.find(t=>t.id===document.getElementById('cmp-sel-a').value);
+  const tB = CMP_TOMAS.find(t=>t.id===document.getElementById('cmp-sel-b').value);
+  if (!tA || !tB){ cont.innerHTML='<div class="empty">Elegí dos tomas.</div>'; return; }
+  if (tA.id===tB.id){ CMP_RESULT=null; cont.innerHTML='<div class="empty" style="color:#b45309;">Elegí dos tomas distintas para comparar.</div>'; return; }
+
+  const A = cmpIndex(tA), B = cmpIndex(tB);
+  const claves = [...new Set([...Object.keys(A), ...Object.keys(B)])];
+  const aumentaron=[], disminuyeron=[], sinCambio=[], nuevos=[], salieron=[];
+  const porArea={}, porCat={};
+  claves.forEach(k=>{
+    const a=A[k], b=B[k];
+    const rec = {
+      prod:(b&&b.prod)||(a&&a.prod), area:(b&&b.area)||(a&&a.area),
+      cat:(b&&b.cat)||(a&&a.cat), unidad:(b&&b.unidad)||(a&&a.unidad)||'',
+      cantA:a?a.cant:0, cantB:b?b.cant:0, valA:a?a.valor:0, valB:b?b.valor:0,
+      compA:a?a.completos:0, compB:b?b.completos:0, usoA:a?a.enUso:0, usoB:b?b.enUso:0
+    };
+    rec.dCant = rec.cantB - rec.cantA;
+    rec.dVal  = rec.valB  - rec.valA;
+    rec.pCant = Math.abs(rec.cantA)>CMP_TOL ? (rec.dCant/rec.cantA*100) : (Math.abs(rec.cantB)>CMP_TOL?Infinity:0);
+    (porArea[rec.area]=porArea[rec.area]||{a:0,b:0}); porArea[rec.area].a+=rec.valA; porArea[rec.area].b+=rec.valB;
+    (porCat[rec.cat]=porCat[rec.cat]||{a:0,b:0,area:rec.area}); porCat[rec.cat].a+=rec.valA; porCat[rec.cat].b+=rec.valB;
+    if (!a && b) nuevos.push(rec);
+    else if (a && !b) salieron.push(rec);
+    else if (rec.dCant >  CMP_TOL) aumentaron.push(rec);
+    else if (rec.dCant < -CMP_TOL) disminuyeron.push(rec);
+    else sinCambio.push(rec);
+  });
+  aumentaron.sort((x,y)=>y.dVal-x.dVal);
+  disminuyeron.sort((x,y)=>x.dVal-y.dVal);
+  nuevos.sort((x,y)=>y.valB-x.valB);
+  salieron.sort((x,y)=>y.valA-x.valA);
+  sinCambio.sort((x,y)=>y.valB-x.valB);
+  CMP_RESULT = { tA, tB, aumentaron, disminuyeron, sinCambio, nuevos, salieron, porArea, porCat, totalA:tA.total, totalB:tB.total };
+  const q = document.getElementById('cmp-search');
+  cont.innerHTML = cmpRenderHTML(CMP_RESULT, q ? q.value : '');
+}
+
+function cmpAplicarFiltro(){
+  if (!CMP_RESULT) return;
+  document.getElementById('cmp-contenido').innerHTML = cmpRenderHTML(CMP_RESULT, document.getElementById('cmp-search').value);
+}
+
+function cmpDeltaTxt(d, money){
+  const signo = d>CMP_TOL?'+':(d<-CMP_TOL?'−':'');
+  const val = money ? fmtVal(Math.abs(d)) : fmtCant(Math.abs(d));
+  return signo + val;
+}
+function cmpDeltaBadge(d, money){
+  const color = d>CMP_TOL?'#16a34a':(d<-CMP_TOL?'#dc2626':'var(--muted)');
+  const arrow = d>CMP_TOL?'▲':(d<-CMP_TOL?'▼':'–');
+  const val = money ? fmtVal(Math.abs(d)) : fmtCant(Math.abs(d));
+  return '<span style="color:'+color+';font-weight:600;white-space:nowrap;">'+arrow+' '+val+'</span>';
+}
+
+function cmpRowProd(r, tipo){
+  const cantA = (tipo==='nue') ? '—' : fmtCant(r.cantA);
+  const cantB = (tipo==='sal') ? '—' : fmtCant(r.cantB);
+  const valA  = (tipo==='nue') ? '—' : fmtVal(r.valA);
+  const valB  = (tipo==='sal') ? '—' : fmtVal(r.valB);
+  const dCantCell = (tipo==='nue'||tipo==='sal') ? '' : cmpDeltaBadge(r.dCant,false);
+  const dValCell  = cmpDeltaBadge(r.dVal,true);
+  const u = r.unidad ? (' '+escHtml(r.unidad)) : '';
+  return '<tr style="border-bottom:1px solid var(--border);">'
+    + '<td style="padding:5px 8px;font-size:12px;">'+escHtml(r.prod)+'</td>'
+    + '<td style="padding:5px 8px;font-size:11px;color:var(--muted);">'+escHtml(r.area)+' · '+escHtml(r.cat)+'</td>'
+    + '<td style="padding:5px 8px;text-align:right;font-size:12px;">'+cantA+u+'</td>'
+    + '<td style="padding:5px 8px;text-align:right;font-size:12px;">'+cantB+u+'</td>'
+    + '<td style="padding:5px 8px;text-align:right;font-size:12px;">'+dCantCell+'</td>'
+    + '<td style="padding:5px 8px;text-align:right;font-size:12px;color:var(--muted);">'+valA+'</td>'
+    + '<td style="padding:5px 8px;text-align:right;font-size:12px;">'+valB+'</td>'
+    + '<td style="padding:5px 8px;text-align:right;font-size:12px;">'+dValCell+'</td>'
+    + '</tr>';
+}
+
+function cmpTablaBucket(titulo, color, filas, tipo, abierto){
+  const sumDVal = filas.reduce((a,r)=>a+r.dVal,0);
+  const th=(t,al)=>'<th style="padding:5px 8px;text-align:'+(al||'left')+';font-size:10px;text-transform:uppercase;color:var(--muted);">'+t+'</th>';
+  const idA = escHtml(CMP_RESULT.tA.id), idB = escHtml(CMP_RESULT.tB.id);
+  const cuerpo = filas.length
+    ? '<table style="width:100%;border-collapse:collapse;margin-top:4px;"><thead><tr style="background:var(--surface);">'
+      + th('Producto')+th('Área · Categoría')+th('Cant. A','right')+th('Cant. B','right')+th('Δ cant','right')+th('Valor A','right')+th('Valor B','right')+th('Δ valor','right')
+      + '</tr></thead><tbody>'+filas.map(r=>cmpRowProd(r,tipo)).join('')+'</tbody></table>'
+    : '<div style="padding:8px;color:var(--muted);font-size:12px;">Ninguno.</div>';
+  const resumenDelta = filas.length ? '<span style="font-size:12px;color:var(--muted);">Δ valor: '+cmpDeltaTxt(sumDVal,true)+'</span>' : '';
+  return '<details '+(abierto&&filas.length?'open':'')+' style="margin:8px 0;border:1px solid var(--border);border-radius:8px;overflow:hidden;">'
+    + '<summary style="padding:8px 12px;cursor:pointer;font-weight:600;background:var(--surface);display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;">'
+    + '<span style="color:'+color+';">'+titulo+' <span style="color:var(--muted);font-weight:500;">('+filas.length+')</span></span>'
+    + resumenDelta + '</summary>'
+    + '<div style="padding:4px 10px 10px;overflow-x:auto;">(A = '+idA+' · B = '+idB+')'+cuerpo+'</div>'
+    + '</details>';
+}
+
+function cmpRenderHTML(res, filtro){
+  const f = claveNorm(filtro||'');
+  const pasa = r => !f || claveNorm(r.prod).includes(f);
+  const aum = res.aumentaron.filter(pasa), dis = res.disminuyeron.filter(pasa),
+        sin = res.sinCambio.filter(pasa), nue = res.nuevos.filter(pasa), sal = res.salieron.filter(pasa);
+
+  const dTotal = res.totalB - res.totalA;
+  const pTotal = Math.abs(res.totalA)>CMP_TOL ? (dTotal/res.totalA*100) : (Math.abs(res.totalB)>CMP_TOL?Infinity:0);
+  const nComun = res.aumentaron.length + res.disminuyeron.length + res.sinCambio.length;
+  const nA = nComun + res.salieron.length, nB = nComun + res.nuevos.length;
+
+  const dColor = dTotal>CMP_TOL?'#16a34a':(dTotal<-CMP_TOL?'#dc2626':'var(--muted)');
+  const pctTxt = isFinite(pTotal) ? ((dTotal>=0?'+':'')+pTotal.toFixed(1)+'%') : 'n/d';
+
+  const card = (lbl,val,sub,color)=>'<div style="flex:1;min-width:150px;background:#fff;border:1px solid var(--border);border-radius:10px;padding:12px 14px;">'
+    + '<div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;">'+lbl+'</div>'
+    + '<div style="font-family:var(--font-d);font-size:20px;font-weight:700;color:'+(color||'var(--teal)')+';margin-top:3px;">'+val+'</div>'
+    + (sub?'<div style="font-size:11px;color:var(--muted);margin-top:2px;">'+sub+'</div>':'') + '</div>';
+
+  const chip = (icono,txt,n,color)=>'<span style="display:inline-flex;align-items:center;gap:6px;padding:5px 11px;border-radius:999px;background:var(--surface);border:1px solid var(--border);font-size:12px;"><b style="color:'+color+';font-size:13px;">'+icono+' '+n+'</b> '+txt+'</span>';
+
+  // Encabezado: tarjetas de valorización
+  let html = '<div style="display:flex;gap:10px;flex-wrap:wrap;margin:14px 0 4px;">'
+    + card('Valorización '+escHtml(res.tA.id), fmtVal(res.totalA), res.tA.fecha?escHtml(res.tA.fecha):'', 'var(--muted)')
+    + card('Valorización '+escHtml(res.tB.id), fmtVal(res.totalB), res.tB.fecha?escHtml(res.tB.fecha):'')
+    + card('Variación', cmpDeltaTxt(dTotal,true), pctTxt+' vs. toma base', dColor)
+    + card('Productos', nA+' → '+nB, nComun+' en común · '+res.nuevos.length+' nuevos · '+res.salieron.length+' salieron')
+    + '</div>';
+
+  // Chips de resumen de movimientos
+  html += '<div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 6px;">'
+    + chip('▲','aumentaron',res.aumentaron.length,'#16a34a')
+    + chip('▼','disminuyeron',res.disminuyeron.length,'#dc2626')
+    + chip('✦','nuevos',res.nuevos.length,'#2563eb')
+    + chip('✕','dejaron de contarse',res.salieron.length,'#b45309')
+    + chip('■','sin cambio',res.sinCambio.length,'var(--muted)')
+    + '</div>';
+
+  // Análisis de valor: top movimientos + variación por área + mayores variaciones %
+  const li = (r, key) => '<li style="display:flex;justify-content:space-between;gap:10px;padding:4px 0;font-size:12px;border-bottom:1px dashed var(--border);"><span>'+escHtml(r.prod)+'</span>'+cmpDeltaBadge(r[key],true)+'</li>';
+  const topSube = res.aumentaron.slice(0,6).map(r=>li(r,'dVal')).join('') || '<li style="color:var(--muted);font-size:12px;padding:4px 0;">—</li>';
+  const topBaja = res.disminuyeron.slice(0,6).map(r=>li(r,'dVal')).join('') || '<li style="color:var(--muted);font-size:12px;padding:4px 0;">—</li>';
+
+  const areas = Object.keys(res.porArea).sort((x,y)=>(res.porArea[y].b-res.porArea[y].a)-(res.porArea[x].b-res.porArea[x].a));
+  const areaRows = areas.map(ar=>{
+    const o=res.porArea[ar]; const d=o.b-o.a;
+    return '<tr style="border-bottom:1px solid var(--border);"><td style="padding:4px 8px;font-size:12px;">'+escHtml(ar)+'</td>'
+      +'<td style="padding:4px 8px;text-align:right;font-size:12px;color:var(--muted);">'+fmtVal(o.a)+'</td>'
+      +'<td style="padding:4px 8px;text-align:right;font-size:12px;">'+fmtVal(o.b)+'</td>'
+      +'<td style="padding:4px 8px;text-align:right;font-size:12px;">'+cmpDeltaBadge(d,true)+'</td></tr>';
+  }).join('');
+
+  const relevantes = res.aumentaron.concat(res.disminuyeron).filter(r=>isFinite(r.pCant)).sort((a,b)=>Math.abs(b.pCant)-Math.abs(a.pCant)).slice(0,8);
+  const relRows = relevantes.map(r=>{
+    const color = r.pCant>0?'#16a34a':'#dc2626';
+    return '<li style="display:flex;justify-content:space-between;gap:10px;padding:4px 0;font-size:12px;border-bottom:1px dashed var(--border);"><span>'+escHtml(r.prod)+' <span style="color:var(--muted);">('+fmtCant(r.cantA)+' → '+fmtCant(r.cantB)+')</span></span><span style="color:'+color+';font-weight:600;white-space:nowrap;">'+(r.pCant>0?'+':'−')+Math.abs(r.pCant).toFixed(0)+'%</span></li>';
+  }).join('') || '<li style="color:var(--muted);font-size:12px;padding:4px 0;">—</li>';
+
+  const panel = (titulo, contenido) => '<div style="flex:1;min-width:260px;background:#fff;border:1px solid var(--border);border-radius:10px;padding:10px 14px;">'
+    + '<div style="font-size:12px;font-weight:700;color:var(--teal);margin-bottom:4px;">'+titulo+'</div>'+contenido+'</div>';
+
+  html += '<div style="display:flex;gap:12px;flex-wrap:wrap;margin:10px 0 4px;">'
+    + panel('▲ Mayores aumentos de valor', '<ul style="list-style:none;margin:0;padding:0;">'+topSube+'</ul>')
+    + panel('▼ Mayores caídas de valor', '<ul style="list-style:none;margin:0;padding:0;">'+topBaja+'</ul>')
+    + panel('↕ Mayor variación relativa (posibles mermas/errores)', '<ul style="list-style:none;margin:0;padding:0;">'+relRows+'</ul>')
+    + '</div>';
+
+  html += '<div style="background:#fff;border:1px solid var(--border);border-radius:10px;padding:10px 14px;margin:10px 0 4px;">'
+    + '<div style="font-size:12px;font-weight:700;color:var(--teal);margin-bottom:6px;">Variación de valorización por área</div>'
+    + '<table style="width:100%;border-collapse:collapse;"><thead><tr style="background:var(--surface);"><th style="padding:4px 8px;text-align:left;font-size:10px;text-transform:uppercase;color:var(--muted);">Área</th><th style="padding:4px 8px;text-align:right;font-size:10px;text-transform:uppercase;color:var(--muted);">Valor A</th><th style="padding:4px 8px;text-align:right;font-size:10px;text-transform:uppercase;color:var(--muted);">Valor B</th><th style="padding:4px 8px;text-align:right;font-size:10px;text-transform:uppercase;color:var(--muted);">Δ</th></tr></thead><tbody>'+areaRows+'</tbody></table></div>';
+
+  // Nota si el filtro oculta cosas
+  if (f) html += '<div style="font-size:11px;color:var(--muted);margin:6px 0;">Filtro activo: "'+escHtml(filtro)+'" — las tarjetas y análisis de arriba son del total; las tablas de abajo están filtradas.</div>';
+
+  // Tablas detalladas (colapsables)
+  html += cmpTablaBucket('▲ Productos que aumentaron', '#16a34a', aum, 'aum', true);
+  html += cmpTablaBucket('▼ Productos que disminuyeron', '#dc2626', dis, 'dis', true);
+  html += cmpTablaBucket('✦ Nuevos (contados en B, no en A)', '#2563eb', nue, 'nue', false);
+  html += cmpTablaBucket('✕ Dejaron de contarse (en A, no en B)', '#b45309', sal, 'sal', false);
+  html += cmpTablaBucket('■ Sin cambio', 'var(--muted)', sin, 'sin', false);
+  return html;
+}
+
+// Exportar la comparación a Excel (.xls tabla HTML, sin librerías).
+function descargarCompExcel(){
+  if (!CMP_RESULT){ showToast('Primero elegí dos tomas para comparar.','error'); return; }
+  const r = CMP_RESULT;
+  const num = n => (Number(n)||0).toFixed(2);
+  const fila = (tipo, x) => '<tr><td>'+escHtml(tipo)+'</td><td>'+escHtml(x.prod)+'</td><td>'+escHtml(x.area)+'</td><td>'+escHtml(x.cat)+'</td>'
+    + '<td style="text-align:right;">'+num(x.cantA)+'</td><td style="text-align:right;">'+num(x.cantB)+'</td><td style="text-align:right;">'+num(x.dCant)+'</td>'
+    + '<td style="text-align:right;">'+num(x.valA)+'</td><td style="text-align:right;">'+num(x.valB)+'</td><td style="text-align:right;">'+num(x.dVal)+'</td></tr>';
+  let filas='';
+  r.aumentaron.forEach(x=>filas+=fila('Aumentó',x));
+  r.disminuyeron.forEach(x=>filas+=fila('Disminuyó',x));
+  r.nuevos.forEach(x=>filas+=fila('Nuevo',x));
+  r.salieron.forEach(x=>filas+=fila('Dejó de contarse',x));
+  r.sinCambio.forEach(x=>filas+=fila('Sin cambio',x));
+  const tabla = '<table border="1"><thead><tr><th>Tipo</th><th>Producto</th><th>Área</th><th>Categoría</th><th>Cant. '+escHtml(r.tA.id)+'</th><th>Cant. '+escHtml(r.tB.id)+'</th><th>Δ cant.</th><th>Valor '+escHtml(r.tA.id)+'</th><th>Valor '+escHtml(r.tB.id)+'</th><th>Δ valor</th></tr></thead><tbody>'+filas+'</tbody></table>';
+  const enc = '<h3>Ecosistema Kioskos — '+escHtml(kioskoActual)+'</h3><p>Comparación de tomas: '+escHtml(r.tA.id)+' ('+escHtml(r.tA.fecha)+') → '+escHtml(r.tB.id)+' ('+escHtml(r.tB.fecha)+')</p><p>Valorización: '+num(r.totalA)+' → '+num(r.totalB)+' (Δ '+num(r.totalB-r.totalA)+')</p>';
+  const docu = '<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40"><head><meta charset="utf-8"></head><body>'+enc+tabla+'</body></html>';
+  const blob = new Blob(['﻿', docu], { type:'application/vnd.ms-excel' });
+  descargarBlob(blob, 'Comparacion_'+slugArch(kioskoActual)+'_'+slugArch(r.tA.id)+'_vs_'+slugArch(r.tB.id)+'.xls');
+}
+
 // ---- Descargas (Excel / PDF) ----
 function slugArch(s){ return String(s||'').normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^\w]+/g,'_').replace(/^_|_$/g,''); }
 function descargarBlob(blob, nombre){
@@ -2369,7 +2691,7 @@ function toggleDetalleHist(id) {
 
 // ── TABS ──────────────────────────────────────────────────────────
 function switchTab(tab, el) {
-  ['tomas','actual','teorico'].forEach(t => {
+  ['tomas','actual','teorico','comparar'].forEach(t => {
     const d = document.getElementById('tab-'+t);
     if (d) d.style.display = t===tab ? 'block' : 'none';
   });
@@ -2378,6 +2700,7 @@ function switchTab(tab, el) {
   if (tab==='tomas') { renderListaTomas(); }
   if (tab==='actual') { renderActualMeta(); renderActual(); }
   if (tab==='teorico') { if (TEO_KIOSKO_CALC===kioskoActual && !TEO_CARGANDO) renderTeoricoTabla(); else renderTeorico(); }
+  if (tab==='comparar') { renderComparar(); }
 }
 
 // ── TOAST ─────────────────────────────────────────────────────────
