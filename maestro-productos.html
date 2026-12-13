@@ -971,6 +971,7 @@ async function cargarMaestro() {
       conversionEstandar: (r['Conversión a unidad estándar'] !== '' && r['Conversión a unidad estándar'] != null) ? Number(r['Conversión a unidad estándar']) : '',
       costoEstandar: Number(r['Costo por unidad estándar']) || 0,
       aplica: r['Aplica'] === 'No' ? 'No' : 'Sí',
+      ignorado: r['Ignorado'] === 'Sí' || r['Ignorado'] === true,
       esManual: r['Manual'] === 'Sí' || r['Manual'] === true,
       // ── Ficha de producto (ex Base de Productos, fusionado acá) ──
       costoSugerido: Number(r['Costo sugerido (última compra)']) || 0,
@@ -1728,8 +1729,53 @@ function _syncSaViewBtns(){
 function renderSinAsociar(){
   try { const v = localStorage.getItem('mp_sa_view'); if (v==='lista'||v==='grupos') SA_VIEW = v; } catch(e){}
   _syncSaViewBtns();
-  if (SA_VIEW === 'lista') return renderSinAsociarLista();
-  return renderSinAsociarGrupos();
+  if (SA_VIEW === 'lista') renderSinAsociarLista();
+  else renderSinAsociarGrupos();
+  _renderIgnorados();
+}
+
+// ── Sacar/restaurar ítems de la lista "Sin asociar" (sin asociarlos) ──────
+// Estado propio "Ignorado" (distinto de "No aplica", que es para servicios).
+let SA_SHOW_IGN = false;
+try { SA_SHOW_IGN = localStorage.getItem('mp_sa_show_ign') === '1'; } catch(e){}
+function toggleShowIgn(){ SA_SHOW_IGN = !SA_SHOW_IGN; try { localStorage.setItem('mp_sa_show_ign', SA_SHOW_IGN?'1':'0'); } catch(e){} renderSinAsociar(); }
+function _renderIgnorados(){
+  const cont = document.getElementById('sa-lista');
+  if (!cont) return;
+  const ign = MAESTRO.filter(m => m.aplica==='Sí' && !m.productoEstandarId && m.ignorado);
+  if (!ign.length) return;
+  let html = `<div style="margin-top:14px;border-top:1px dashed var(--border);padding-top:10px">
+    <button class="btn-sm" onclick="toggleShowIgn()">${SA_SHOW_IGN?'▾':'▸'} 🚫 Sacados de la lista (${ign.length})</button>`;
+  if (SA_SHOW_IGN){
+    html += `<p style="font-size:12px;color:var(--muted);margin:8px 0 6px">No se van a asociar a ningún producto estándar. Restaurá cualquiera para que vuelva a la lista.</p>
+      <table class="stock-table"><thead><tr><th>Proveedor</th><th>Producto en factura</th><th></th></tr></thead><tbody>`;
+    ign.sort((a,b)=>(a.proveedor||'').localeCompare(b.proveedor||'','es')).forEach(m=>{
+      html += `<tr><td>${escHtml(m.proveedor||'—')}</td><td>${escHtml(m.nombreFactura||'')}</td>
+        <td style="white-space:nowrap">${archivoBtn(m.clave)} <button class="btn-sm" onclick="restaurarItem('${_jsq(m.clave)}')">↩︎ Restaurar</button></td></tr>`;
+    });
+    html += '</tbody></table>';
+  }
+  html += '</div>';
+  cont.innerHTML += html;
+}
+async function ignorarItem(clave){
+  if (clave == null) return;
+  if (!confirm('¿Sacar este producto de la lista de "Sin asociar"? No se asociará a ningún producto estándar. Podés restaurarlo después desde "Sacados de la lista".')) return;
+  try {
+    await postAP({ modulo:'maestro_ignorar', clave: clave, ignorado: true });
+    showToast('Sacado de la lista ✓');
+    await cargarMaestro();
+    renderAsociacion(); renderSinAsociar();
+  } catch (e){ showToast('No se pudo — ' + e.message, 'error'); }
+}
+async function restaurarItem(clave){
+  if (clave == null) return;
+  try {
+    await postAP({ modulo:'maestro_ignorar', clave: clave, ignorado: false });
+    showToast('Restaurado ✓');
+    await cargarMaestro();
+    renderAsociacion(); renderSinAsociar();
+  } catch (e){ showToast('No se pudo — ' + e.message, 'error'); }
 }
 
 function renderSinAsociarLista(){
@@ -1737,7 +1783,7 @@ function renderSinAsociarLista(){
   if (!cont) return;
   SA_ROWS = [];
   populateSaBulkSelect(); updateSaBulk();
-  let lista = MAESTRO.filter(m => m.aplica==='Sí' && !m.productoEstandarId && (m.costoSugerido || m.precioSinIva || 0) >= 0);
+  let lista = MAESTRO.filter(m => m.aplica==='Sí' && !m.productoEstandarId && !m.ignorado && (m.costoSugerido || m.precioSinIva || 0) >= 0);
   const total = lista.length;
   const cEl = document.getElementById('sa-count'); if (cEl) cEl.textContent = total;
   const q = (document.getElementById('sa-buscar').value||'').trim().toLowerCase();
@@ -1761,7 +1807,7 @@ function renderSinAsociarLista(){
       <td><b id="sa-cu-${i}">${_money(r.cu)}</b></td>
       <td><div style="display:flex;gap:6px;align-items:center"><select id="sa-pe-${i}" style="min-width:150px;flex:1">${peOptions(SA_FORCE_PE[m.clave] || (sug?sug.id:''))}</select><button class="btn-sm" onclick="abrirNuevoPe(${i})" title="Crear un producto estándar nuevo y asociarlo">+ Nuevo</button></div></td>
       <td><b id="sa-ce-${i}" style="color:var(--green)">${_money(r.ce)}</b></td>
-      <td style="white-space:nowrap">${archivoBtn(m.clave)} <button class="btn-sm" onclick="asociarItem(${i})">Asociar</button></td></tr>`;
+      <td style="white-space:nowrap">${archivoBtn(m.clave)} <button class="btn-sm" onclick="asociarItem(${i})">Asociar</button> <button class="btn-sm" title="Sacar de la lista sin asociar — no es servicio, se puede restaurar" onclick="ignorarItem('${_jsq(m.clave)}')">🚫 No asociar</button></td></tr>`;
   });
   html += '</tbody></table>';
   if (total > capped.length) html += `<p style="font-size:12px;color:var(--muted);margin-top:8px">Mostrando ${capped.length} de ${total}. Afiná con el buscador.</p>`;
@@ -1814,7 +1860,7 @@ function renderSinAsociarGrupos(){
   const cont = document.getElementById('sa-lista');
   if (!cont) return;
   const bulk = document.getElementById('sa-bulk'); if (bulk) bulk.style.display='none';
-  let lista = MAESTRO.filter(m => m.aplica==='Sí' && !m.productoEstandarId && (m.costoSugerido || m.precioSinIva || 0) >= 0);
+  let lista = MAESTRO.filter(m => m.aplica==='Sí' && !m.productoEstandarId && !m.ignorado && (m.costoSugerido || m.precioSinIva || 0) >= 0);
   const total = lista.length;
   const cEl = document.getElementById('sa-count'); if (cEl) cEl.textContent = total;
   const q = (document.getElementById('sa-buscar').value||'').trim().toLowerCase();
@@ -1848,7 +1894,7 @@ function renderSinAsociarGrupos(){
         <button class="btn-sm" style="background:var(--green,#2a7);color:#fff" onclick="asociarGrupo('${_jsq(k)}')" ${incluidos.length?'':'disabled'}>Asociar grupo (${incluidos.length})</button>
       </div>`;
     if (exp){
-      html += `<table class="stock-table" style="margin-top:10px"><thead><tr><th style="width:30px">✓</th><th>Proveedor</th><th>Producto en factura</th><th>Precio compra</th><th>Cant.</th><th>Costo u.</th></tr></thead><tbody>`;
+      html += `<table class="stock-table" style="margin-top:10px"><thead><tr><th style="width:30px">✓</th><th>Proveedor</th><th>Producto en factura</th><th>Precio compra</th><th>Cant.</th><th>Costo u.</th><th></th></tr></thead><tbody>`;
       g.items.forEach(m=>{
         const inc = !SA_GRP_EXCL.has(m.clave);
         const precio = m.costoSugerido || m.precioSinIva || '';
@@ -1860,7 +1906,8 @@ function renderSinAsociarGrupos(){
           <td>${escHtml(m.nombreFactura||'')}${m.vecesVisto?` <span style="color:var(--muted)">·${m.vecesVisto}×</span>`:''}</td>
           <td>${_money(precio||0)}</td>
           <td>${cant||'—'}</td>
-          <td><b>${_money(r.cu)}</b></td></tr>`;
+          <td><b>${_money(r.cu)}</b></td>
+          <td><button class="btn-sm" title="Sacar de la lista sin asociar — se puede restaurar" onclick="ignorarItem('${_jsq(m.clave)}')">🚫</button></td></tr>`;
       });
       html += '</tbody></table>';
     }
@@ -1929,7 +1976,7 @@ function populateSaBulkSelect(){
   sel.innerHTML = peOptions(sel.value);
 }
 function updateSaBulk(){
-  const valido = new Set(MAESTRO.filter(m => m.aplica==='Sí' && !m.productoEstandarId && (m.costoSugerido || m.precioSinIva || 0) >= 0).map(m=>m.clave));
+  const valido = new Set(MAESTRO.filter(m => m.aplica==='Sí' && !m.productoEstandarId && !m.ignorado && (m.costoSugerido || m.precioSinIva || 0) >= 0).map(m=>m.clave));
   [...SA_SEL].forEach(c => { if (!valido.has(c)) SA_SEL.delete(c); });
   const n = SA_SEL.size;
   const bar = document.getElementById('sa-bulk'); if (bar) bar.style.display = n ? 'flex' : 'none';
