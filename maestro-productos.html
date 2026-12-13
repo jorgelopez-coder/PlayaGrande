@@ -1737,7 +1737,7 @@ function renderSinAsociarLista(){
   if (!cont) return;
   SA_ROWS = [];
   populateSaBulkSelect(); updateSaBulk();
-  let lista = MAESTRO.filter(m => m.aplica==='Sí' && !m.productoEstandarId);
+  let lista = MAESTRO.filter(m => m.aplica==='Sí' && !m.productoEstandarId && (m.costoSugerido || m.precioSinIva || 0) >= 0);
   const total = lista.length;
   const cEl = document.getElementById('sa-count'); if (cEl) cEl.textContent = total;
   const q = (document.getElementById('sa-buscar').value||'').trim().toLowerCase();
@@ -1814,7 +1814,7 @@ function renderSinAsociarGrupos(){
   const cont = document.getElementById('sa-lista');
   if (!cont) return;
   const bulk = document.getElementById('sa-bulk'); if (bulk) bulk.style.display='none';
-  let lista = MAESTRO.filter(m => m.aplica==='Sí' && !m.productoEstandarId);
+  let lista = MAESTRO.filter(m => m.aplica==='Sí' && !m.productoEstandarId && (m.costoSugerido || m.precioSinIva || 0) >= 0);
   const total = lista.length;
   const cEl = document.getElementById('sa-count'); if (cEl) cEl.textContent = total;
   const q = (document.getElementById('sa-buscar').value||'').trim().toLowerCase();
@@ -1929,7 +1929,7 @@ function populateSaBulkSelect(){
   sel.innerHTML = peOptions(sel.value);
 }
 function updateSaBulk(){
-  const valido = new Set(MAESTRO.filter(m => m.aplica==='Sí' && !m.productoEstandarId).map(m=>m.clave));
+  const valido = new Set(MAESTRO.filter(m => m.aplica==='Sí' && !m.productoEstandarId && (m.costoSugerido || m.precioSinIva || 0) >= 0).map(m=>m.clave));
   [...SA_SEL].forEach(c => { if (!valido.has(c)) SA_SEL.delete(c); });
   const n = SA_SEL.size;
   const bar = document.getElementById('sa-bulk'); if (bar) bar.style.display = n ? 'flex' : 'none';
