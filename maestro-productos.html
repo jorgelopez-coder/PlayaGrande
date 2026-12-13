@@ -333,7 +333,8 @@ select{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/
     <label style="display:flex;align-items:center;gap:6px;margin:0">Asociar todas a:
       <select id="sa-bulk-pe" style="min-width:200px"></select>
     </label>
-    <button class="btn-sm" onclick="asociarSeleccionadas()">Asociar seleccionadas</button>
+    <button class="btn-sm" id="btn-sa-asociar" onclick="asociarSeleccionadas()" title="Asociar las seleccionadas al producto estándar elegido arriba">✓ Asociar seleccionadas</button>
+    <button class="btn-sm" onclick="ignorarSeleccionadas()" title="Sacar de la lista las seleccionadas, sin asociarlas a ningún producto estándar">🚫 No asociar seleccionadas</button>
     <button class="btn-sm" onclick="limpiarSaSel()">Limpiar selección</button>
   </div>
   <div class="stock-table-wrap"><div id="sa-lista"><div class="empty-state">Cargando…</div></div></div>
@@ -1798,16 +1799,21 @@ function renderSinAsociarLista(){
     const precio = m.costoSugerido || m.precioSinIva || '';  // precio = última compra real (Desglose), no el valor estático del Maestro
     const cant = m.cantidadPresentacion || '';
     const r = _calcCosto(precio||0, cant||null, null);
-    html += `<tr>
+    const tieneFac = !!(DESGLOSE_ARCHIVO[m.clave] && DESGLOSE_ARCHIVO[m.clave].archivo);
+    html += `<tr id="sa-row-${i}">
       <td><input type="checkbox" class="sa-chk" ${SA_SEL.has(m.clave)?'checked':''} onchange="toggleSaSelByIdx(${i}, this.checked)"/></td>
-      <td>${escHtml(m.proveedor||'—')}</td>
-      <td>${escHtml(m.nombreFactura||'')}${m.vecesVisto?` <span style="color:var(--muted)">·${m.vecesVisto}×</span>`:''}</td>
+      <td style="cursor:pointer" onclick="toggleFactura(${i})" title="Click para ver la factura"><span id="sa-chev-${i}" style="color:var(--muted)">▸</span> ${escHtml(m.proveedor||'—')}</td>
+      <td style="cursor:pointer" onclick="toggleFactura(${i})" title="Click para ver la factura">${escHtml(m.nombreFactura||'')}${m.vecesVisto?` <span style="color:var(--muted)">·${m.vecesVisto}×</span>`:''}${tieneFac?' <span>📄</span>':''}</td>
       <td><input type="number" id="sa-pr-${i}" value="${precio}" readonly title="Precio de la última factura (fijo)" style="width:92px;background:rgba(0,0,0,.05);color:var(--muted);border:none"/></td>
       <td><input type="number" step="any" id="sa-cn-${i}" value="${cant}" oninput="recalcSA(${i})" style="width:64px"/></td>
       <td><b id="sa-cu-${i}">${_money(r.cu)}</b></td>
       <td><div style="display:flex;gap:6px;align-items:center"><select id="sa-pe-${i}" style="min-width:150px;flex:1">${peOptions(SA_FORCE_PE[m.clave] || (sug?sug.id:''))}</select><button class="btn-sm" onclick="abrirNuevoPe(${i})" title="Crear un producto estándar nuevo y asociarlo">+ Nuevo</button></div></td>
       <td><b id="sa-ce-${i}" style="color:var(--green)">${_money(r.ce)}</b></td>
-      <td style="white-space:nowrap">${archivoBtn(m.clave)} <button class="btn-sm" onclick="asociarItem(${i})">Asociar</button> <button class="btn-sm" title="Sacar de la lista sin asociar — no es servicio, se puede restaurar" onclick="ignorarItem('${_jsq(m.clave)}')">🚫 No asociar</button></td></tr>`;
+      <td style="white-space:nowrap">
+        <button class="btn-sm" style="color:var(--green);font-weight:700" title="Asociar al producto estándar seleccionado" onclick="asociarItem(${i})">✓</button>
+        <button class="btn-sm" style="color:var(--amber)" title="Sacar de la lista sin asociar — no es servicio, se puede restaurar" onclick="ignorarItem('${_jsq(m.clave)}')">🚫</button>
+      </td></tr>
+      <tr id="sa-exp-${i}" style="display:none"><td colspan="9" style="background:rgba(0,0,0,.02)"><div id="sa-pdf-${i}" style="padding:8px"></div></td></tr>`;
   });
   html += '</tbody></table>';
   if (total > capped.length) html += `<p style="font-size:12px;color:var(--muted);margin-top:8px">Mostrando ${capped.length} de ${total}. Afiná con el buscador.</p>`;
@@ -2009,8 +2015,8 @@ async function asociarSeleccionadas(){
   if (!peId){ showToast('Elegí el producto estándar', 'error'); return; }
   const claves = [...SA_SEL];
   if (!claves.length){ showToast('No hay facturas seleccionadas', 'error'); return; }
-  const btn = document.querySelector('#sa-bulk button');
-  if (btn){ btn.disabled = true; btn.textContent = 'Asociando…'; }
+  const btn = document.getElementById('btn-sa-asociar');
+  if (btn){ btn.disabled = true; btn.textContent = '✓ Asociando…'; }
   try {
     let asociados = 0;
     try {
@@ -2032,13 +2038,79 @@ async function asociarSeleccionadas(){
   } catch (e){
     showToast('No se pudo asociar — ' + e.message, 'error');
   } finally {
-    if (btn){ btn.disabled = false; btn.textContent = 'Asociar seleccionadas'; }
+    if (btn){ btn.disabled = false; btn.textContent = '✓ Asociar seleccionadas'; }
   }
 }
 function recalcSA(i){
   const r = _calcCosto(_vnum('sa-pr-'+i)||0, _vnum('sa-cn-'+i), null);
   const cu = document.getElementById('sa-cu-'+i); if (cu) cu.textContent = _money(r.cu);
   const ce = document.getElementById('sa-ce-'+i); if (ce) ce.textContent = _money(r.ce);
+}
+
+// Convierte una URL de Drive a su visor embebible (/preview) para el <iframe>.
+function _driveEmbed(url){
+  let m = String(url||'').match(/\/file\/d\/([^/]+)/);
+  if (m) return 'https://drive.google.com/file/d/'+m[1]+'/preview';
+  m = String(url||'').match(/[?&]id=([^&]+)/);
+  if (m) return 'https://drive.google.com/file/d/'+m[1]+'/preview';
+  return url;
+}
+// Despliega/oculta la factura embebida debajo de una línea (vista Lista).
+async function toggleFactura(i){
+  const row = document.getElementById('sa-exp-'+i);
+  if (!row) return;
+  const chev = document.getElementById('sa-chev-'+i);
+  const abriendo = (row.style.display === 'none');
+  row.style.display = abriendo ? '' : 'none';
+  if (chev) chev.textContent = abriendo ? '▾' : '▸';
+  if (!abriendo) return;
+  const cont = document.getElementById('sa-pdf-'+i);
+  if (!cont || cont.dataset.loaded) return;
+  cont.dataset.loaded = '1';
+  const clave = SA_ROWS[i];
+  const d = DESGLOSE_ARCHIVO[clave];
+  if (!d || !d.archivo){ cont.innerHTML = '<div style="color:var(--muted)">No hay factura registrada para esta línea.</div>'; return; }
+  cont.innerHTML = '<div style="color:var(--muted)">Cargando factura…</div>';
+  try {
+    let url = d.archivo;
+    if (!/^https?:\/\//i.test(url)){
+      const resp = await postAP({ modulo:'link_pdf', archivo: d.archivo });
+      url = (resp && resp.url) || '';
+    }
+    if (!url){ cont.innerHTML = '<div style="color:var(--amber)">No se encontró el PDF en Drive.</div>'; return; }
+    const emb = _driveEmbed(url);
+    cont.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+        <span style="font-size:12px;color:var(--muted)">Factura${d.numero?(' '+escHtml(d.numero)):''}</span>
+        <a class="btn-sm" href="${escapeAttr(url)}" target="_blank" rel="noopener">Abrir en pestaña ↗</a>
+      </div>
+      <iframe src="${escapeAttr(emb)}" style="width:100%;height:520px;border:1px solid var(--border);border-radius:8px" loading="lazy"></iframe>`;
+  } catch(e){ cont.innerHTML = '<div style="color:var(--amber)">No se pudo cargar la factura — '+escHtml(e.message)+'</div>'; }
+}
+// Saca de la lista "Sin asociar" todas las líneas seleccionadas (bulk).
+async function ignorarSeleccionadas(){
+  const claves = [...SA_SEL];
+  if (!claves.length){ showToast('No hay líneas seleccionadas', 'error'); return; }
+  if (!confirm('¿Sacar '+claves.length+' línea(s) de la lista de "Sin asociar"? No se asociarán a ningún producto estándar. Podés restaurarlas después desde "Sacados de la lista".')) return;
+  const btns = document.querySelectorAll('#sa-bulk button');
+  btns.forEach(b=>{ b.disabled = true; });
+  try {
+    let hechas = 0;
+    try {
+      const r = await postAP({ modulo:'maestro_ignorar_lote', claves: claves, ignorado: true });
+      hechas = (r && r.marcadas) || claves.length;
+    } catch (eLote){
+      for (const c of claves){ try { await postAP({ modulo:'maestro_ignorar', clave: c, ignorado: true }); hechas++; } catch(e1){} }
+      if (!hechas) throw eLote;
+    }
+    showToast('Sacadas ' + hechas + ' de ' + claves.length + ' ✓');
+    SA_SEL.clear();
+    await cargarMaestro();
+    renderAsociacion(); renderSinAsociar();
+  } catch (e){
+    showToast('No se pudo — ' + e.message, 'error');
+  } finally {
+    btns.forEach(b=>{ b.disabled = false; });
+  }
 }
 async function asociarItem(i){
   const clave = SA_ROWS[i]; if (clave == null) return;
