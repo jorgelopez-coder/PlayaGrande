@@ -185,6 +185,9 @@ input[type="date"]:focus{border-color:var(--teal)}
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="width:14px;height:14px;margin-right:4px;vertical-align:middle;"><path d="M4 4V2h8v2M4 11H3a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1h-1M4 8h.01M4 11v3h8v-3H4z"/></svg>
             Imprimir formato
           </button>
+          <button class="btn-sec" style="border-color:var(--teal-lt);color:var(--teal);" id="btn-guardar-toma" onclick="guardarTomaProcesoManual()" title="Sube el conteo actual al Sheet para que otros equipos lo vean, sin finalizar">
+            💾 Guardar toma
+          </button>
           <button class="btn-primary" style="background:var(--green);" id="btn-finalizar" onclick="finalizarToma()">
             ✓ Finalizar toma
           </button>
@@ -1024,6 +1027,31 @@ async function listarProcesoDelKiosko(kiosko){
   return (out.result && out.result.tomas) || [];
 }
 
+// Guardado MANUAL de la toma en proceso al Sheet compartido (botón "Guardar
+// toma"). A diferencia del autosave, acá sí confirmamos éxito/fallo al usuario.
+async function guardarTomaProcesoManual(){
+  if (!tomaActual || tomaActual.estado !== 'en_proceso'){ showToast('No hay una toma en proceso para guardar.','error'); return; }
+  const n = Object.keys(tomaActual.lineas||{}).length;
+  if (!n){ showToast('Ingresá al menos una cantidad antes de guardar.','error'); return; }
+  if (!APPS_SCRIPT_INVENTARIO || APPS_SCRIPT_INVENTARIO.indexOf('TODO_')===0){ showToast('Falta configurar el backend de inventario.','error'); return; }
+  const btn = document.getElementById('btn-guardar-toma');
+  const prev = btn ? btn.innerHTML : null;
+  if (btn){ btn.disabled = true; btn.innerHTML = '⏳ Guardando…'; }
+  clearTimeout(SYNC_PROCESO_TIMER); // evita un autosave pisando este guardado
+  try {
+    const resp = await fetchConTimeout(APPS_SCRIPT_INVENTARIO, {
+      method:'POST', body: new URLSearchParams({ data: JSON.stringify(tomaProcesoPayload(tomaActual)) })
+    }, 25000);
+    const out = await resp.json();
+    if (!out.ok) throw new Error(out.error || 'Error del backend');
+    showToast(`Toma guardada ✓ (${n} productos) — visible para otros equipos`, 'success');
+  } catch(e){
+    showToast('No se pudo guardar la toma: ' + (e.message || e), 'error');
+  } finally {
+    if (btn){ btn.disabled = false; btn.innerHTML = prev; }
+  }
+}
+
 // Flush del último autosave al cerrar/recargar la pestaña.
 window.addEventListener('beforeunload', function(){
   if (!tomaActual || tomaActual.estado !== 'en_proceso') return;
@@ -1097,6 +1125,8 @@ function renderActualMeta() {
     `Iniciada: ${new Date(tomaActual.fecha_inicio).toLocaleString('es-CR')}`;
   document.getElementById('fecha-toma').value = tomaActual.fecha_toma || fechaHoy;
   document.getElementById('btn-finalizar').style.display = tomaActual.estado === 'en_proceso' ? 'inline-block' : 'none';
+  const _bg = document.getElementById('btn-guardar-toma');
+  if (_bg) _bg.style.display = tomaActual.estado === 'en_proceso' ? 'inline-block' : 'none';
 }
 
 function guardarFechaToma() {
