@@ -173,6 +173,25 @@ input[type=color]::-webkit-color-swatch{border:none;border-radius:5px}
 .km-pop input{width:auto;cursor:pointer}
 .km-sep{height:1px;background:var(--border);margin:5px 0}
 
+/* ── Suspensión temporal de acceso ── */
+.badge-susp{background:var(--amber-bg);color:var(--amber)}
+.assign-row.suspendido{border-left:3px solid var(--amber)}
+.susp{position:relative}
+.susp>summary{list-style:none;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;border:1px solid var(--border);border-radius:8px;color:var(--muted);background:var(--surface)}
+.susp>summary::-webkit-details-marker{display:none}
+.susp>summary svg{width:13px;height:13px}
+.susp>summary.on{border-color:var(--amber);color:var(--amber);background:var(--amber-bg)}
+.susp[open]>summary{border-color:var(--amber);box-shadow:0 0 0 3px rgba(217,119,6,.12)}
+.susp-pop{position:absolute;z-index:40;top:calc(100% + 4px);right:0;width:260px;background:var(--card);border:1px solid var(--border);border-radius:10px;padding:12px;box-shadow:0 6px 24px rgba(0,0,0,.14);text-align:left}
+.susp-title{font-size:13px;font-weight:700;margin:0 0 4px}
+.susp-hint{font-size:11px;color:var(--muted);margin:0 0 10px;line-height:1.45}
+.susp-lbl{display:flex;flex-direction:column;gap:4px;font-size:11px;font-weight:600;color:var(--text);margin-bottom:9px}
+.susp-lbl input{padding:7px 9px;font-size:13px;font-weight:400}
+.susp-opt{font-weight:500;color:var(--muted)}
+.susp-muted{font-weight:400;color:var(--subtle)}
+.susp-actions{display:flex;gap:6px;justify-content:flex-end;margin-top:4px}
+.susp-actions .btn-primary,.susp-actions .btn-secondary{padding:7px 12px;font-size:12px}
+
 .submit-area{display:flex;gap:10px;margin-top:1.5rem;flex-wrap:wrap}
 
 .banner{background:var(--blue-bg);border:1px solid #bcd4ee;border-radius:10px;padding:.9rem 1.1rem;font-size:12.5px;color:var(--text);margin-bottom:1.25rem;line-height:1.5}
@@ -844,6 +863,9 @@ function renderAsignacion() {
       rolId: u ? (u['RolID'] || '') : '',
       kiosko: u ? (u['Kiosko'] || kioskoPersonal) : kioskoPersonal,
       activo: u ? String(u['Activo']||'Sí').trim().toLowerCase() !== 'no' : true,
+      suspDesde: u ? valorTxt(u['SuspendidoDesde']) : '',
+      suspHasta: u ? valorTxt(u['SuspendidoHasta']) : '',
+      suspendido: u ? suspVigente(valorTxt(u['SuspendidoDesde']), valorTxt(u['SuspendidoHasta'])) : false,
       asignado: !!(u && u['RolID'])
     };
   });
@@ -886,7 +908,10 @@ function renderAsignacion() {
     html += externos.map(u => filaAsignacionHtml({
       tipo:'externo', nombre: u['Nombre']||'', email: String(u['Email']||'').trim(), emailFalta:false,
       usuarioId: u['ID']||'', rolId: u['RolID']||'', kiosko: u['Kiosko']||'todos',
-      activo: String(u['Activo']||'Sí').trim().toLowerCase() !== 'no', asignado: !!u['RolID']
+      activo: String(u['Activo']||'Sí').trim().toLowerCase() !== 'no',
+      suspDesde: valorTxt(u['SuspendidoDesde']), suspHasta: valorTxt(u['SuspendidoHasta']),
+      suspendido: suspVigente(valorTxt(u['SuspendidoDesde']), valorTxt(u['SuspendidoHasta'])),
+      asignado: !!u['RolID']
     })).join('');
   }
   cont.innerHTML = html;
@@ -897,20 +922,100 @@ function filaAsignacionHtml(f) {
   const emailCell = f.emailFalta
     ? `<input type="email" placeholder="correo para habilitar acceso" class="ar-email-input"/>`
     : `<span class="ar-email ${f.email?'':'missing'}" title="${escAttr(f.email)}">${escHtml(f.email)||'—'}</span>`;
+  const badgeSusp = f.suspendido
+    ? `<span class="badge badge-susp" style="margin-left:4px">suspendido · vuelve ${fmtFechaCorta(f.suspHasta)}</span>` : '';
+  const rowClase = f.suspendido ? 'suspendido' : (f.asignado && f.activo ? 'assigned' : 'unassigned');
+  // El control de suspensión solo aplica a quien ya tiene acceso (usuario creado).
+  const suspCtrl = f.usuarioId ? `
+      <details class="susp" data-key="${key}">
+        <summary class="susp-sum ${f.suspendido?'on':''}" title="${f.suspendido?'Acceso suspendido — tocá para cambiar':'Suspender acceso por un tiempo'}" aria-label="Suspender acceso">
+          <svg viewBox="0 0 16 16" fill="currentColor"><rect x="4" y="3" width="3.2" height="10" rx="1"/><rect x="8.8" y="3" width="3.2" height="10" rx="1"/></svg>
+        </summary>
+        <div class="susp-pop">
+          <p class="susp-title">${f.suspendido?'Acceso suspendido':'Suspender acceso'}</p>
+          <p class="susp-hint">No podrá entrar con su correo hasta la fecha elegida. El acceso se restablece solo ese día.</p>
+          <label class="susp-lbl">Vuelve el día
+            <input type="date" class="susp-hasta" value="${escAttr(f.suspHasta||'')}"/>
+          </label>
+          <label class="susp-lbl susp-opt">Desde <span class="susp-muted">(opcional · hoy si lo dejás vacío)</span>
+            <input type="date" class="susp-desde" value="${escAttr(f.suspDesde||'')}"/>
+          </label>
+          <div class="susp-actions">
+            ${f.suspendido?`<button class="btn-secondary susp-react" onclick="reactivarAcceso('${key}')">Reactivar ahora</button>`:''}
+            <button class="btn-primary susp-apply" onclick="aplicarSuspension('${key}')">${f.suspendido?'Actualizar':'Suspender'}</button>
+          </div>
+        </div>
+      </details>` : '';
   return `
-  <div class="assign-row ${f.asignado && f.activo ? 'assigned':'unassigned'}" data-key="${key}"
+  <div class="assign-row ${rowClase}" data-key="${key}"
        data-uid="${escAttr(f.usuarioId)}" data-email="${escAttr(f.email)}" data-nombre="${escAttr(f.nombre)}">
     <div class="ar-person">
-      <div class="ar-name">${escHtml(f.nombre)} ${f.asignado?'':'<span class="badge badge-warn" style="margin-left:4px">sin asignar</span>'} ${f.activo?'':'<span class="badge badge-off" style="margin-left:4px">inactivo</span>'}</div>
+      <div class="ar-name">${escHtml(f.nombre)} ${f.asignado?'':'<span class="badge badge-warn" style="margin-left:4px">sin asignar</span>'} ${f.activo?'':'<span class="badge badge-off" style="margin-left:4px">inactivo</span>'}${badgeSusp}</div>
     </div>
     <div>${emailCell}</div>
     <select class="ar-rol" onchange="marcarDirty('${key}')">${optsRol(f.rolId)}</select>
     ${kioskoMulti(parseKioskoList(f.kiosko))}
     <div class="ar-save">
-      <span class="ar-dirty-dot"></span>
+      <span class="ar-dirty-dot"></span>${suspCtrl}
       <button class="btn-primary" style="padding:7px 12px" onclick="guardarAsignacion('${key}')">Guardar</button>
     </div>
   </div>`;
+}
+
+// ── Suspensión temporal de acceso ──────────────────────────────────
+function valorTxt(v){ return String(v==null?'':v).trim(); }
+function hoyLocalISO(){ const d=new Date(); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
+// Suspendido HOY si hay 'hasta' y hoy está dentro de [desde(o hoy), hasta) —
+// 'hasta' exclusivo: ese día el acceso ya vuelve (igual que el backend).
+function suspVigente(desde, hasta){ if(!hasta) return false; const hoy=hoyLocalISO(); if(desde && hoy<desde) return false; return hoy<hasta; }
+function fmtFechaCorta(iso){ const p=String(iso||'').split('-'); return p.length===3?(p[2]+'/'+p[1]):String(iso||''); }
+
+async function aplicarSuspension(key){
+  const row = document.querySelector(`.assign-row[data-key="${CSS.escape(key)}"]`);
+  if(!row) return;
+  const uid = row.getAttribute('data-uid');
+  const nombre = row.getAttribute('data-nombre');
+  if(!uid){ showToast('Primero asigná un rol y guardá; luego podés suspender.', 'error'); return; }
+  const det = row.querySelector('.susp');
+  const hasta = det.querySelector('.susp-hasta').value;
+  const desde = det.querySelector('.susp-desde').value;
+  if(!hasta){ showToast('Elegí hasta qué día se suspende', 'error'); return; }
+  const ini = desde || hoyLocalISO();
+  if(hasta <= ini){ showToast('El día en que vuelve debe ser posterior al inicio', 'error'); return; }
+  await enviarSuspension(uid, '', desde, hasta, det.querySelector('.susp-apply'),
+    nombre + ' suspendido hasta ' + fmtFechaCorta(hasta) + ' ✓');
+}
+
+async function reactivarAcceso(key){
+  const row = document.querySelector(`.assign-row[data-key="${CSS.escape(key)}"]`);
+  if(!row) return;
+  const uid = row.getAttribute('data-uid');
+  const nombre = row.getAttribute('data-nombre');
+  if(!uid) return;
+  const det = row.querySelector('.susp');
+  await enviarSuspension(uid, '', '', '', det.querySelector('.susp-react'),
+    'Acceso de ' + nombre + ' reactivado ✓');
+}
+
+async function enviarSuspension(uid, _unused, desde, hasta, btn, okMsg){
+  const prev = btn ? btn.textContent : '';
+  if(btn){ btn.disabled=true; btn.textContent='…'; }
+  try{
+    const resp = await fetch(APPS_SCRIPT_URL, {
+      method:'POST', headers:{'Content-Type':'text/plain'},
+      body: JSON.stringify({ modulo:'usuario_suspension', id:uid, susp_desde:desde, susp_hasta:hasta })
+    });
+    const data = await resp.json();
+    if(!data.ok) throw new Error(data.error || 'No se pudo guardar la suspensión');
+    const r = data.result || {};
+    const idx = usuarios.findIndex(u => String(u['ID']) === String(uid));
+    if(idx>=0){ usuarios[idx]['SuspendidoDesde'] = r.susp_desde||''; usuarios[idx]['SuspendidoHasta'] = r.susp_hasta||''; }
+    showToast(okMsg);
+    renderAsignacion();
+  }catch(e){
+    showToast('Error: ' + e.message, 'error');
+    if(btn){ btn.disabled=false; btn.textContent=prev; }
+  }
 }
 
 function marcarDirty(key) {

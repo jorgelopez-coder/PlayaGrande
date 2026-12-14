@@ -254,6 +254,10 @@ async function handleGoogleCredential(response) {
     if (!data.ok) throw new Error(data.error || 'No se pudo validar con Google.');
     const r = data.result;
     if (!r || !r.encontrado) {
+      if (r && r.motivo === 'suspendido') {
+        const hasta = r.hasta ? (function(iso){ const p=String(iso).split('-'); return p.length===3?(p[2]+'/'+p[1]+'/'+p[0]):iso; })(r.hasta) : '';
+        throw new Error('Tu acceso está suspendido temporalmente' + (hasta ? ' hasta el ' + hasta : '') + '. Hablá con un administrador si creés que es un error.');
+      }
       throw new Error('Tu correo no tiene acceso asignado en el portal — pedile a un administrador que te agregue en Accesos.');
     }
     localStorage.setItem('portal_sesion', JSON.stringify({
