@@ -959,7 +959,79 @@ let tomaActual = null;
 let gruposColapsados = new Set();
 
 function getTomas()   { try { return JSON.parse(localStorage.getItem('kiosko_inv_tomas')||'[]'); } catch { return []; } }
-function saveTomas(t) { localStorage.setItem('kiosko_inv_tomas', JSON.stringify(t)); }
+function saveTomas(t) {
+  localStorage.setItem('kiosko_inv_tomas', JSON.stringify(t));
+  programarSyncProceso(); // autosave de la toma en proceso al Sheet (compartida)
+}
+
+// ── TOMAS EN PROCESO COMPARTIDAS (2026-12-14) ─────────────────────
+// La toma, mientras se cuenta, se autoguarda en el Sheet (hoja TOMAS_PROCESO)
+// para que otro usuario/equipo la vea "en proceso" y pueda continuarla. Es
+// best-effort: nunca interrumpe el conteo si la red falla.
+let PROCESO_REMOTO = {};       // {id: {id,kiosko,usuario,fecha_inicio,lineas,valor,json}}
+let SYNC_PROCESO_TIMER = null;
+
+function usuarioSesion(){ return (PORTAL_SESION && (PORTAL_SESION.nombre || PORTAL_SESION.rol)) || ''; }
+
+function tomaProcesoPayload(toma){
+  const nLineas = Object.keys(toma.lineas||{}).length;
+  const minimal = {
+    id: toma.id, kiosko: toma.kiosko,
+    fecha_inicio: toma.fecha_inicio || '', fecha_toma: toma.fecha_toma || '',
+    estado: 'en_proceso', lineas: toma.lineas || {}, extras: toma.extras || [],
+    valor_total: toma.valor_total || 0
+  };
+  return {
+    modulo: 'proceso_guardar', id: toma.id, kiosko: toma.kiosko,
+    usuario: usuarioSesion(), fecha_inicio: toma.fecha_inicio || '',
+    lineas: nLineas, valor_total: toma.valor_total || 0,
+    toma_json: JSON.stringify(minimal)
+  };
+}
+
+function programarSyncProceso(){
+  if (!tomaActual || tomaActual.estado !== 'en_proceso') return;
+  const snap = tomaActual;
+  clearTimeout(SYNC_PROCESO_TIMER);
+  SYNC_PROCESO_TIMER = setTimeout(function(){ sincronizarProcesoEnSheet(snap); }, 2500);
+}
+
+async function sincronizarProcesoEnSheet(toma){
+  if (!toma || !toma.id || !APPS_SCRIPT_INVENTARIO || APPS_SCRIPT_INVENTARIO.indexOf('TODO_')===0) return;
+  try {
+    await fetchConTimeout(APPS_SCRIPT_INVENTARIO, {
+      method:'POST', body: new URLSearchParams({ data: JSON.stringify(tomaProcesoPayload(toma)) })
+    }, 20000);
+  } catch(e){ /* best-effort */ }
+}
+
+async function eliminarProcesoEnSheet(id){
+  if (!id || !APPS_SCRIPT_INVENTARIO || APPS_SCRIPT_INVENTARIO.indexOf('TODO_')===0) return;
+  try {
+    await fetchConTimeout(APPS_SCRIPT_INVENTARIO, {
+      method:'POST', body: new URLSearchParams({ data: JSON.stringify({ modulo:'proceso_eliminar', id: id }) })
+    }, 20000);
+  } catch(e){}
+}
+
+async function listarProcesoDelKiosko(kiosko){
+  if (!APPS_SCRIPT_INVENTARIO || APPS_SCRIPT_INVENTARIO.indexOf('TODO_')===0) return [];
+  const resp = await fetchConTimeout(APPS_SCRIPT_INVENTARIO, {
+    method:'POST', body: new URLSearchParams({ data: JSON.stringify({ modulo:'proceso_listar', kiosko: kiosko }) })
+  }, 20000);
+  const out = await resp.json();
+  if (!out.ok) throw new Error(out.error||'Error');
+  return (out.result && out.result.tomas) || [];
+}
+
+// Flush del último autosave al cerrar/recargar la pestaña.
+window.addEventListener('beforeunload', function(){
+  if (!tomaActual || tomaActual.estado !== 'en_proceso') return;
+  try {
+    navigator.sendBeacon(APPS_SCRIPT_INVENTARIO,
+      new URLSearchParams({ data: JSON.stringify(tomaProcesoPayload(tomaActual)) }));
+  } catch(e){}
+});
 function genId()      { return 'INV-' + hoy.getFullYear() + pad(hoy.getMonth()+1) + pad(hoy.getDate()) + '-' + Math.floor(Math.random()*9000+1000); }
 
 // ── INIT ──────────────────────────────────────────────────────────
@@ -984,6 +1056,11 @@ function iniciaNuevaToma() {
   if (enProceso) {
     if (!confirm('Ya hay una toma en proceso en ' + kioskoActual + '. ¿Querés abandonarla e iniciar una nueva?')) return;
     enProceso.estado = 'cancelada';
+    eliminarProcesoEnSheet(enProceso.id);
+  } else {
+    // Puede haber una toma en proceso en OTRO equipo (visible vía Sheet).
+    const remoto = Object.values(PROCESO_REMOTO||{}).find(function(r){ return String(r.kiosko||'').trim().toLowerCase() === kioskoActual.trim().toLowerCase(); });
+    if (remoto && !confirm('Ya hay una toma en proceso en ' + kioskoActual + (remoto.usuario ? ' iniciada por ' + remoto.usuario : '') + ' (en otro equipo). ¿Igual querés iniciar una nueva?')) return;
   }
 
   const id = genId();
@@ -999,6 +1076,7 @@ function iniciaNuevaToma() {
 
   tomas.unshift(tomaActual);
   saveTomas(tomas);
+  sincronizarProcesoEnSheet(tomaActual); // visible de inmediato para otros equipos
 
   document.getElementById('tab-btn-actual').style.display = 'block';
   switchTab('actual', document.getElementById('tab-btn-actual'));
@@ -1903,17 +1981,28 @@ async function finalizarToma() {
 
   if (!confirm(`¿Finalizar la toma ${tomaActual.id} (${tomaActual.kiosko})?\n\nProductos contados: ${lineasContadas}\nValorización: ${fmt(tomaActual.valor_total)}`)) return;
 
-  tomaActual.estado          = 'finalizada';
+  // Subimos PRIMERO al Sheet. La toma solo pasa a 'finalizada' si la subida
+  // fue exitosa; si falla queda 'pendiente' de subir (visible en la lista con
+  // aviso y botón de reintento), para no dar por guardado un conteo que nunca
+  // llegó al Sheet. (Pedido de Jorge 2026-12-14.)
   tomaActual.fecha_fin       = new Date().toISOString();
   tomaActual.lineas_contadas = lineasContadas;
-  saveTomas(tomas);
 
   try {
-    await guardarTomaEnSheet(tomaActual);
-    showToast('Toma finalizada y guardada en el Sheet ✓', 'success');
+    await guardarTomaEnSheet({ ...tomaActual, estado: 'finalizada' });
   } catch(e) {
-    showToast('Toma finalizada localmente, pero no se pudo guardar en el Sheet: ' + e.message, 'error');
+    tomaActual.estado = 'pendiente';
+    saveTomas(tomas);
+    showToast('No se pudo subir la toma al Sheet: ' + e.message + ' — quedó como ⚠ Pendiente de subir; reintentá desde la lista.', 'error');
+    renderActualMeta();
+    renderListaTomas();
+    return; // no se da por finalizada ni se manda el reporte gerencial
   }
+
+  tomaActual.estado = 'finalizada';
+  saveTomas(tomas);
+  showToast('Toma finalizada y guardada en el Sheet ✓', 'success');
+  eliminarProcesoEnSheet(tomaActual.id); // ya está en el HISTORIAL; sale de "en proceso" compartido
 
   // Reporte gerencial: se arma con la toma todavía cargada (tomaActual +
   // referencia ya leída), se guarda en la toma (para poder reabrirlo desde el
@@ -2085,25 +2174,42 @@ async function renderListaTomas() {
   }
   if (token !== LISTA_TOMAS_TOKEN) return;
 
+  // 2b) Tomas EN PROCESO en el Sheet (otros dispositivos/usuarios)
+  let procesoPorId = {};
+  try {
+    const rp = await listarProcesoDelKiosko(kioskoActual);
+    if (token !== LISTA_TOMAS_TOKEN) return;
+    (rp || []).forEach(t => { procesoPorId[t.id] = t; });
+  } catch(e) { procesoPorId = {}; }
+  PROCESO_REMOTO = procesoPorId;
+
   // 3) Unión por Toma ID
   HIST_TOMAS = {};
   const repIds = new Set(getTomas().filter(x => x.reporte_html).map(x => x.id));
-  const ids = [...new Set([...Object.keys(localPorId), ...Object.keys(sheetPorId)])];
+  const ids = [...new Set([...Object.keys(localPorId), ...Object.keys(sheetPorId), ...Object.keys(procesoPorId)])];
   if (!ids.length) {
     cont.innerHTML = '<div class="empty">Sin tomas registradas en ' + escHtml(kioskoActual) + '.</div>';
     return;
   }
-  // Orden: en proceso primero; luego por ID (fecha) descendente.
+  // Orden: en proceso / pendiente / en proceso en otro equipo primero; luego
+  // por ID (fecha) descendente.
+  const rankToma = (id) => {
+    const l = localPorId[id];
+    if (l && l.estado === 'en_proceso') return 3;
+    if (l && l.estado === 'pendiente')  return 2;
+    if (!l && procesoPorId[id] && !sheetPorId[id]) return 1;
+    return 0;
+  };
   ids.sort((a,b) => {
-    const pa = localPorId[a] && localPorId[a].estado === 'en_proceso' ? 1 : 0;
-    const pb = localPorId[b] && localPorId[b].estado === 'en_proceso' ? 1 : 0;
-    if (pa !== pb) return pb - pa;
+    const ra = rankToma(a), rb = rankToma(b);
+    if (ra !== rb) return rb - ra;
     return b.localeCompare(a);
   });
 
   cont.innerHTML = ids.map(id => {
     const loc   = localPorId[id];
     const sheet = sheetPorId[id];
+    const rem   = procesoPorId[id];
     const enProceso = loc && loc.estado === 'en_proceso';
     const fecha = (sheet && sheet.fecha) || (loc && (loc.fecha_toma || (loc.fecha_inicio||'').substring(0,10))) || '—';
     const sid = slugIdInv(id);
@@ -2119,6 +2225,43 @@ async function renderListaTomas() {
         <div style="display:flex;align-items:center;gap:14px;">
           <span class="status-proceso">En proceso</span>
           <div style="font-family:var(--font-d);font-size:18px;font-weight:700;color:var(--teal);">${fmt(loc.valor_total||0)}</div>
+        </div>
+      </div>`;
+    }
+
+    // ── Pendiente de subir: el conteo terminó pero la subida al Sheet falló ──
+    if (loc && loc.estado === 'pendiente') {
+      const nLoc = loc.lineas_contadas || Object.keys(loc.lineas||{}).length || 0;
+      return `<div class="hist-item" style="align-items:flex-start;">
+        <div>
+          <div style="font-weight:600;font-size:14px;">${escHtml(id)}</div>
+          <div style="font-size:12px;color:var(--muted);margin-top:2px;">Fecha: ${escHtml(fecha)} · ${nLoc} productos · <span style="color:#991b1b;font-weight:600;">no se subió al Sheet</span></div>
+          <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn-sm" style="color:#fff;background:#dc2626;border-color:#dc2626;" onclick="event.stopPropagation();reintentarSubirToma('${escJs(id)}')">⤒ Reintentar subir</button>
+            <button type="button" class="btn-sm" style="color:var(--teal);border-color:var(--teal-lt);" onclick="event.stopPropagation();continuarTomaLocal('${escJs(id)}')">✎ Seguir editando</button>
+          </div>
+        </div>
+        <div style="display:flex;align-items:center;gap:14px;">
+          <span style="display:inline-block;padding:2px 10px;font-size:11px;font-weight:700;color:#991b1b;background:#fee2e2;border:1px solid #fca5a5;border-radius:999px;white-space:nowrap;">⚠ Pendiente de subir</span>
+          <div style="font-family:var(--font-d);font-size:18px;font-weight:700;color:var(--teal);">${fmt(loc.valor_total||0)}</div>
+        </div>
+      </div>`;
+    }
+
+    // ── En proceso en OTRO equipo (viene del Sheet) ──
+    if (!loc && rem && !sheet) {
+      const desde = rem.fecha_inicio ? new Date(rem.fecha_inicio).toLocaleString('es-CR') : '—';
+      return `<div class="hist-item" style="align-items:flex-start;">
+        <div>
+          <div style="font-weight:600;font-size:14px;">${escHtml(id)}</div>
+          <div style="font-size:12px;color:var(--muted);margin-top:2px;">${rem.usuario ? 'Por ' + escHtml(rem.usuario) + ' · ' : ''}iniciada ${escHtml(desde)} · ${rem.lineas||0} productos</div>
+          <div style="margin-top:8px;">
+            <button type="button" class="btn-sm" style="color:var(--teal);border-color:var(--teal-lt);" onclick="event.stopPropagation();continuarTomaRemota('${escJs(id)}')">↧ Continuar en este equipo</button>
+          </div>
+        </div>
+        <div style="display:flex;align-items:center;gap:14px;">
+          <span class="status-proceso" style="white-space:nowrap;">En proceso · otro equipo</span>
+          <div style="font-family:var(--font-d);font-size:18px;font-weight:700;color:var(--teal);">${fmt(rem.valor||0)}</div>
         </div>
       </div>`;
     }
@@ -2181,6 +2324,58 @@ function abrirToma() {
   renderActualMeta();
   renderActual();
   cargarReferenciaToma();
+}
+
+// Abre una toma local por ID (pendiente o en proceso) para seguir editándola.
+function continuarTomaLocal(id){
+  const t = tomas.find(x => x.id === id);
+  if (!t){ showToast('No se encontró la toma en este dispositivo.','error'); return; }
+  t.estado = 'en_proceso';
+  saveTomas(tomas);
+  actualizarProductosDelKiosko();
+  tomaActual = t;
+  document.getElementById('tab-btn-actual').style.display = 'block';
+  switchTab('actual', document.getElementById('tab-btn-actual'));
+  renderActualMeta(); renderActual(); cargarReferenciaToma();
+}
+
+// Trae a este equipo una toma en proceso que vive en el Sheet (otro equipo) y
+// la abre para continuar el conteo acá.
+function continuarTomaRemota(id){
+  const r = PROCESO_REMOTO[id];
+  if (!r){ showToast('No se encontró la toma en proceso.','error'); return; }
+  let t = null;
+  try { t = JSON.parse(r.json||'null'); } catch(e){ t = null; }
+  if (!t || !t.id){ showToast('No se pudo leer el conteo de esa toma.','error'); return; }
+  if (r.usuario && !confirm('Esta toma la inició ' + r.usuario + ' en otro equipo. Si la continuás acá, este dispositivo toma el control del conteo. Evitá editarla en dos equipos a la vez.\n\n¿Continuar?')) return;
+  t.estado = 'en_proceso';
+  tomas = tomas.filter(x => x.id !== t.id);
+  tomas.unshift(t);
+  saveTomas(tomas);
+  actualizarProductosDelKiosko();
+  tomaActual = t;
+  document.getElementById('tab-btn-actual').style.display = 'block';
+  switchTab('actual', document.getElementById('tab-btn-actual'));
+  renderActualMeta(); renderActual(); cargarReferenciaToma();
+  showToast('Continuando la toma ' + t.id + ' en este equipo.','success');
+}
+
+// Reintenta subir al Sheet una toma que quedó 'pendiente'. Si sube, pasa a
+// 'finalizada' y sale de "en proceso" compartido.
+async function reintentarSubirToma(id){
+  const t = tomas.find(x => x.id === id);
+  if (!t){ showToast('No se encontró la toma en este dispositivo.','error'); return; }
+  showToast('Subiendo la toma al Sheet…','success');
+  try {
+    await guardarTomaEnSheet({ ...t, estado:'finalizada' });
+    t.estado = 'finalizada';
+    saveTomas(tomas);
+    eliminarProcesoEnSheet(t.id);
+    showToast('Toma subida y finalizada ✓','success');
+    renderListaTomas();
+  } catch(e){
+    showToast('No se pudo subir: ' + e.message, 'error');
+  }
 }
 
 // ── RENDER HISTORIAL (compat) ─────────────────────────────────────
