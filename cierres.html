@@ -1151,10 +1151,15 @@ async function obtenerResumenFechaSquare(cfg, fechaISO) {
       });
       if (!filaCons) return { ventasBrutas: 0, descuentosCortesias: 0, ventasNetas: 0, sinDatos: true };
       const cc = filaCons.c || [];
+      // Venta neta para el cuadre = col H "Ventas Netas Reales" (= Ventas Netas
+      // menos Devoluciones). Es el monto correcto (decisión de Jorge 2026-12-15):
+      // la col F "Ventas Netas" NO resta devoluciones. Fallback a F si H viniera
+      // vacía. Aplica a todo kiosko leído del consolidado (Nosara, Playa Pelada).
+      const netaReal = (cc[7] && cc[7].v != null) ? cc[7].v : (cc[5] && cc[5].v);
       return {
         ventasBrutas: Number((cc[3] && cc[3].v) || 0),
         descuentosCortesias: Number((cc[4] && cc[4].v) || 0),
-        ventasNetas: Number((cc[5] && cc[5].v) || 0),
+        ventasNetas: Number(netaReal || 0),
         sinDatos: false
       };
     }
