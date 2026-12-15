@@ -336,21 +336,31 @@ tr:last-child td{border-bottom:none}
         <div id="ia-resultado" style="display:none;margin-top:10px"></div>
       </div>
 
-      <div class="field-row-3" style="margin-top:1.25rem">
+      <div class="field-row" style="margin-top:1.25rem">
         <div class="field">
-          <label for="f-df-base">Total Base Ventas (₡)</label>
-          <input type="number" id="f-df-base" placeholder="0" min="0" oninput="calcCuadre()"/>
+          <label for="f-df-base">Base Ventas (₡)</label>
+          <input type="number" id="f-df-base" placeholder="0" min="0" oninput="recalcTotalDatafono()"/>
         </div>
         <div class="field">
           <label for="f-df-propina">Propina (₡)</label>
-          <input type="number" id="f-df-propina" placeholder="0" min="0" oninput="calcCuadre()"/>
-        </div>
-        <div class="field">
-          <label for="f-df-total">Venta Total Datáfono (₡)</label>
-          <input type="number" id="f-df-total" placeholder="0" min="0" oninput="calcCuadre()"/>
+          <input type="number" id="f-df-propina" placeholder="0" min="0" oninput="recalcTotalDatafono()"/>
         </div>
       </div>
-      <p style="font-size:11px;color:var(--muted);margin-top:-.5rem">La Base de Ventas se usa para el cuadre contra Ventas Netas Square. Venta Total = Base + Propina (según el cierre de lote del datáfono).</p>
+      <div class="field-row" style="margin-top:.75rem">
+        <div class="field">
+          <label for="f-df-base-usd">Base Ventas ($)</label>
+          <input type="number" id="f-df-base-usd" placeholder="0" min="0" step="0.01" oninput="recalcTotalDatafono()"/>
+        </div>
+        <div class="field">
+          <label for="f-df-propina-usd">Propina ($)</label>
+          <input type="number" id="f-df-propina-usd" placeholder="0" min="0" step="0.01" oninput="recalcTotalDatafono()"/>
+        </div>
+      </div>
+      <div class="field" style="margin-top:.75rem">
+        <label for="f-df-total">Venta Total Datáfono (₡)</label>
+        <input type="number" id="f-df-total" placeholder="0" min="0" step="0.01" oninput="calcCuadre()"/>
+      </div>
+      <p style="font-size:11px;color:var(--muted);margin-top:-.5rem">La Base de Ventas (₡ + $ convertido al tipo de cambio) se usa para el cuadre contra Ventas Netas Square. El Venta Total se autocompleta sumando base + propina de ambas monedas en la moneda del kiosko, pero podés ajustarlo según el cierre de lote del datáfono.</p>
     </div>
 
     <div class="submit-area">
@@ -788,8 +798,6 @@ function alCambiarKiosko() {
 function actualizarEtiquetasMoneda(kiosko) {
   const simbolo = esKioskoUSD(kiosko) ? '$' : '₡';
   [
-    ['f-df-base', 'Total Base Ventas'],
-    ['f-df-propina', 'Propina'],
     ['f-df-total', 'Venta Total Datáfono'],
     ['f-fondo', 'Fondo de Caja Inicial'],
     ['f-sinpe', 'Ventas por SINPE']
@@ -954,7 +962,51 @@ function getTC() { return parseFloat(document.getElementById('f-tc')?.value) || 
 // ── VENTA DE TARJETA (extraída del cierre de datáfono) ────────────
 function getVentaTarjeta() {
   const v = id => parseFloat(document.getElementById(id)?.value) || 0;
-  return { base: v('f-df-base'), propina: v('f-df-propina'), total: v('f-df-total') };
+  const kiosko = document.getElementById('f-kiosko')?.value;
+  const tc = getTC();
+  const baseCrc = v('f-df-base'),      propCrc = v('f-df-propina');
+  const baseUsd = v('f-df-base-usd'),  propUsd = v('f-df-propina-usd');
+  // Base y propina COMBINADAS, expresadas en la moneda en que opera el kiosko
+  // (₡ normalmente; $ en kioskos USD como Catalinas). Para kioskos ₡ el monto
+  // en $ se convierte con el TC; para kioskos $ el monto en ₡ se divide por TC.
+  let base, propina;
+  if (esKioskoUSD(kiosko)) {
+    base    = baseUsd + (tc > 0 ? baseCrc / tc : 0);
+    propina = propUsd + (tc > 0 ? propCrc / tc : 0);
+  } else {
+    base    = baseCrc + baseUsd * tc;
+    propina = propCrc + propUsd * tc;
+  }
+  // El Venta Total es editable: si el usuario escribió un valor lo respetamos,
+  // si no, se usa la suma sugerida base + propina.
+  const totalEl = document.getElementById('f-df-total');
+  const totalManual = totalEl && totalEl.value !== '' ? (parseFloat(totalEl.value) || 0) : null;
+  const total = totalManual !== null ? totalManual : (base + propina);
+  return { base, propina, total, baseCrc, propCrc, baseUsd, propUsd };
+}
+
+// Autocompleta el campo "Venta Total Datáfono" con la suma sugerida (base +
+// propina de ambas monedas, en la moneda del kiosko) cada vez que cambia uno de
+// los 4 campos de base/propina. El campo queda editable para ajustarlo contra
+// el cierre de lote. Luego recalcula el cuadre.
+function recalcTotalDatafono() {
+  const kiosko = document.getElementById('f-kiosko')?.value;
+  const tc = getTC();
+  const v = id => parseFloat(document.getElementById(id)?.value) || 0;
+  const baseCrc = v('f-df-base'),     propCrc = v('f-df-propina');
+  const baseUsd = v('f-df-base-usd'), propUsd = v('f-df-propina-usd');
+  let sugerido;
+  if (esKioskoUSD(kiosko)) {
+    sugerido = (baseUsd + propUsd) + (tc > 0 ? (baseCrc + propCrc) / tc : 0);
+  } else {
+    sugerido = (baseCrc + propCrc) + (baseUsd + propUsd) * tc;
+  }
+  const totalEl = document.getElementById('f-df-total');
+  if (totalEl) {
+    // Redondeo: 2 decimales para kioskos $, entero para kioskos ₡.
+    totalEl.value = esKioskoUSD(kiosko) ? (Math.round(sugerido * 100) / 100) : Math.round(sugerido);
+  }
+  calcCuadre();
 }
 
 // ── CAJA (Paso 2: denominaciones) + CUADRE GENERAL (Paso 3) ───────
@@ -1305,7 +1357,7 @@ function construirPayload() {
   // Chequeo interno de consistencia del recibo del datáfono (Base + Propina
   // debería coincidir con la Venta Total extraída de la misma foto).
   const diferenciaTarjeta = ventaTotalDatafono - (base + propina);
-  const tarjetaCuadra = Math.abs(diferenciaTarjeta) <= 500;
+  const tarjetaCuadra = Math.abs(diferenciaTarjeta) <= toleranciaCuadre(kiosko);
 
   const totalVentas = base + efectivoVentas + sinpe;
   const balanceFinal = diferenciaCaja;
@@ -1790,7 +1842,7 @@ async function recalcularCuadreHistorial(i, btn) {
 // ── LIMPIAR FORM ──────────────────────────────────────────────────
 function limpiarForm() {
   document.getElementById('f-obs').value = '';
-  ['f-df-base','f-df-propina','f-df-total','f-tc','f-fondo','f-sinpe'].forEach(id => {
+  ['f-df-base','f-df-propina','f-df-base-usd','f-df-propina-usd','f-df-total','f-tc','f-fondo','f-sinpe'].forEach(id => {
     const el=document.getElementById(id); if(el)el.value='';
   });
   document.getElementById('f-fecha').value = hoy();
