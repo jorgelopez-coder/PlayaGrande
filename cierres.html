@@ -1733,8 +1733,10 @@ function renderDetalleCierre(r, i) {
     <div class="hist-detail-section" style="display:flex;flex-wrap:wrap;gap:8px">
       <button class="btn-wa" onclick="event.stopPropagation(); reenviarWhatsAppHistorial(${i})">${WA_SVG} Reenviar por WhatsApp</button>
       <button class="btn-secondary" onclick="event.stopPropagation(); recalcularCuadreHistorial(${i}, this)" title="Vuelve a leer las Ventas Netas de Square para esta fecha y recalcula si el cierre cuadra. Deja una nota con la fecha y hora del recálculo.">↻ Actualizar Square y recalcular cuadre</button>
+      <button class="btn-secondary" onclick="event.stopPropagation(); abrirEdicionCierre(${i})" title="Reabre el cierre para corregir los montos (requiere código de administrador y deja una nota en el cierre)">✏️ Reabrir y editar montos</button>
       <button class="btn-secondary" onclick="event.stopPropagation(); eliminarCierreHistorial(${i}, this)" style="color:var(--red);border-color:var(--red)" title="Elimina este cierre del historial (requiere código de administrador)">🗑 Eliminar cierre</button>
     </div>
+    <div class="hist-edit-panel" id="hist-edit-${i}" style="display:none"></div>
   `;
 }
 
@@ -1835,6 +1837,146 @@ async function recalcularCuadreHistorial(i, btn) {
     await cargarHistorial();
   } catch (e) {
     showToast('No se pudo recalcular: ' + (e && e.message ? e.message : e), 'error');
+    if (btn) { btn.disabled = false; btn.textContent = txt; }
+  }
+}
+
+// ── REABRIR Y EDITAR MONTOS DE UN CIERRE (desde Historial) ─────────
+// Reabre un cierre ya guardado para corregir los montos. Pide código de
+// administrador (validado server-side contra ADMIN_PIN, igual que Eliminar)
+// y, al guardar, sobrescribe EN SITIO la fila de ese mismo ID (acción
+// editarCierre), recalcula el cuadre con las MISMAS fórmulas del formulario
+// y deja una nota en Observaciones con lo que cambió (viejo → nuevo). No
+// toca fotos, fecha ni kiosko. Usa fetch legible (como Eliminar/Recalcular),
+// no el no-cors del alta.
+
+function abrirEdicionCierre(i) {
+  const r = historialListaActual[i];
+  if (!r) { showToast('No se encontró ese cierre', 'error'); return; }
+  const panel = document.getElementById('hist-edit-' + i);
+  if (!panel) return;
+  if (panel.style.display === 'block') { panel.style.display = 'none'; panel.innerHTML = ''; return; }
+  const campo = (lbl, id, val) => `<div class="field"><label>${lbl}</label>`
+    + `<input type="number" step="0.01" id="ei-${id}-${i}" value="${val || 0}" oninput="previewEdicionCierre(${i})"/></div>`;
+  panel.innerHTML = `
+    <div class="hist-detail-section" style="border:1px solid var(--amber-lt);background:var(--amber-bg);border-radius:10px;padding:14px;margin-top:8px">
+      <div class="hist-detail-title" style="color:var(--amber)">✏️ Reabrir y editar montos</div>
+      <div class="field-row">
+        ${campo('Base tarjeta (datáfono) ₡', 'tarjeta', r.tarjeta)}
+        ${campo('Efectivo de ventas ₡', 'efectivo', r.efectivo)}
+      </div>
+      <div class="field-row">
+        ${campo('SINPE ₡', 'sinpe', r.sinpe)}
+        ${campo('Venta total datáfono ₡', 'datafonoTotal', r.datafonoTotal)}
+      </div>
+      <div class="field-row">
+        ${campo('Ventas Netas Square ₡', 'efectivoEsperado', r.efectivoEsperado)}
+        ${campo('Propina / tips ₡', 'tips', r.tips)}
+      </div>
+      <div class="field" style="margin-top:4px">
+        <div id="ei-preview-${i}" style="font-size:13px;color:var(--muted);font-family:var(--font-m)"></div>
+      </div>
+      <div class="field">
+        <label>Motivo del cambio (opcional, queda en la nota)</label>
+        <input type="text" id="ei-motivo-${i}" placeholder="Ej.: corrección de SINPE mal digitado"/>
+      </div>
+      <div class="field">
+        <label>Código de administrador</label>
+        <input type="password" id="ei-codigo-${i}" placeholder="Código de administrador" autocomplete="off"/>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn-secondary" style="color:var(--green);border-color:var(--green)" onclick="event.stopPropagation(); guardarEdicionCierre(${i}, this)">💾 Guardar cambios</button>
+        <button class="btn-secondary" onclick="event.stopPropagation(); abrirEdicionCierre(${i})">Cancelar</button>
+      </div>
+    </div>`;
+  panel.style.display = 'block';
+  previewEdicionCierre(i);
+}
+
+// Lee los valores editados y recalcula los derivados con las mismas fórmulas
+// de construirPayload(): cajaTotalContada = Base + Efectivo + SINPE;
+// diferenciaCaja = cajaTotalContada − Ventas Netas Square; diferenciaTarjeta
+// = Venta total datáfono − (Base + Propina). Devuelve también el objeto listo
+// para postear.
+function calcularEdicionCierre(i, r) {
+  const g = id => parseFloat(document.getElementById('ei-' + id + '-' + i)?.value) || 0;
+  const tarjeta = g('tarjeta'), efectivo = g('efectivo'), sinpe = g('sinpe');
+  const datafonoTotal = g('datafonoTotal'), efectivoEsperado = g('efectivoEsperado'), tips = g('tips');
+  const tol = toleranciaCuadre(r.kiosko);
+  const cajaTotalContada = tarjeta + efectivo + sinpe;
+  const diferenciaCaja = cajaTotalContada - efectivoEsperado;
+  const cajaCuadra = Math.abs(diferenciaCaja) <= tol;
+  const diferenciaTarjeta = datafonoTotal - (tarjeta + tips);
+  const tarjetaCuadra = Math.abs(diferenciaTarjeta) <= tol;
+  const totalVentas = tarjeta + efectivo + sinpe;
+  return { tarjeta, efectivo, sinpe, datafonoTotal, efectivoEsperado, tips,
+    cajaTotalContada, diferenciaCaja, cajaCuadra, diferenciaTarjeta, tarjetaCuadra, totalVentas };
+}
+
+function previewEdicionCierre(i) {
+  const r = historialListaActual[i]; if (!r) return;
+  const el = document.getElementById('ei-preview-' + i); if (!el) return;
+  const c = calcularEdicionCierre(i, r);
+  const m = v => fmtMoneda(v, r.kiosko);
+  el.innerHTML = `Total declarado ${m(c.cajaTotalContada)} · `
+    + `Diferencia ${(c.diferenciaCaja >= 0 ? '+' : '') + m(c.diferenciaCaja)} · `
+    + `${c.cajaCuadra ? 'cuadra ✅' : 'no cuadra ⚠️'}`;
+}
+
+async function guardarEdicionCierre(i, btn) {
+  const r = historialListaActual[i];
+  if (!r) { showToast('No se encontró ese cierre', 'error'); return; }
+  if (!SHEETS_URL || SHEETS_URL.startsWith('TODO_')) { showToast('Configurá SHEETS_URL primero', 'error'); return; }
+  const codigo = (document.getElementById('ei-codigo-' + i)?.value || '').trim();
+  if (!codigo) { showToast('Falta el código de administrador', 'error'); return; }
+  const motivo = (document.getElementById('ei-motivo-' + i)?.value || '').trim();
+  const c = calcularEdicionCierre(i, r);
+  const m = v => fmtMoneda(v, r.kiosko);
+
+  // Lista de cambios viejo → nuevo (solo los montos que de verdad cambiaron).
+  const campos = [
+    ['Base tarjeta', r.tarjeta, c.tarjeta],
+    ['Efectivo', r.efectivo, c.efectivo],
+    ['SINPE', r.sinpe, c.sinpe],
+    ['Venta total datáfono', r.datafonoTotal, c.datafonoTotal],
+    ['Ventas Netas Square', r.efectivoEsperado, c.efectivoEsperado],
+    ['Propina', r.tips, c.tips]
+  ];
+  const cambios = campos.filter(([, a, b]) => Math.round((a || 0) * 100) !== Math.round((b || 0) * 100))
+    .map(([lbl, a, b]) => `${lbl} ${m(a)} → ${m(b)}`);
+  if (!cambios.length && !motivo) {
+    showToast('No cambiaste ningún monto. Editá un valor o escribí un motivo.', 'error');
+    return;
+  }
+  const fechaLbl = r.fecha
+    ? new Date(r.fecha + 'T12:00:00').toLocaleDateString('es-CR', { weekday: 'short', day: '2-digit', month: 'short' })
+    : '—';
+  if (!confirm(`¿Guardar los cambios de este cierre?\n\n${r.kiosko || '—'} · ${fechaLbl}\n\n`
+    + (cambios.length ? cambios.join('\n') : '(sin cambios de monto)')
+    + `\n\nNuevo cuadre: ${c.cajaCuadra ? 'cuadra ✅' : 'no cuadra ⚠️'}`)) return;
+
+  const ahora = new Date();
+  const sello = ahora.toLocaleDateString('es-CR', { day: '2-digit', month: '2-digit', year: 'numeric' })
+    + ' ' + ahora.toLocaleTimeString('es-CR', { hour: '2-digit', minute: '2-digit' });
+  let nota = `✏️ Edición manual ${sello} (admin): `
+    + (cambios.length ? cambios.join('; ') : 'sin cambios de monto')
+    + `. Nuevo cuadre: diferencia ${(c.diferenciaCaja >= 0 ? '+' : '') + m(c.diferenciaCaja)} — ${c.cajaCuadra ? 'cuadra ✅' : 'no cuadra ⚠️'}`;
+  if (motivo) nota += `. Motivo: ${motivo}`;
+
+  const txt = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = 'Guardando…'; }
+  try {
+    const resp = await fetch(SHEETS_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain' },
+      body: JSON.stringify(Object.assign({ type: 'editarCierre', id: r.id, codigo, nota }, c))
+    });
+    const data = await resp.json();
+    if (!data.ok) throw new Error(data.error || 'Error desconocido');
+    showToast(c.cajaCuadra ? 'Cierre editado — cuadra ✅' : 'Cierre editado — no cuadra ⚠️');
+    await cargarHistorial();
+  } catch (e) {
+    showToast('No se pudo editar: ' + (e && e.message ? e.message : e), 'error');
     if (btn) { btn.disabled = false; btn.textContent = txt; }
   }
 }
