@@ -685,6 +685,18 @@ const SQUARE_KIOSKOS = {
     // como respaldo acá (ver obtenerResumenFechaSquare).
     gid: '1124052141',
     execUrl: 'https://script.google.com/macros/s/AKfycbw1FzJ33wZnKfWJdrGGGmk8dvfhMEx6pTLeik2mQui7nKJ4S8rJ5bbCvWNlBP7wAfsqBQ/exec'
+  },
+  // Playa Pelada NO tiene hoja "Square - <Kiosko>" propia: su Square vive solo
+  // en el Sheet "Square Consolidado - Kioskos" (6a cuenta, conectada 2026-12-01).
+  // Por eso se lee del consolidado filtrando por la columna Cuenta. El layout del
+  // consolidado difiere del de las hojas por-kiosko (lleva columna Cuenta y la
+  // fecha en D/M/AAAA) -> ver flag `consolidado` en obtenerResumenFechaSquare.
+  'Playa Pelada': {
+    sheetId: '1aboleK5L_rVwCA4cZKLZrpm85O2_r93SdOc60fyj9PE',
+    resumenTab: 'Resumen_Cierre_Diario',
+    gid: '386642466',
+    consolidado: true,
+    cuenta: 'Playa Pelada'
   }
 };
 
@@ -1034,6 +1046,29 @@ function actualizarCuadreGeneral() {
 // la fila que coincide con la fecha del cierre (no solo "hoy" — el cierre
 // puede registrarse para cualquier fecha). Columnas de Resumen_Cierre_Diario:
 // Fecha, Location ID, Ventas Brutas, Descuentos y Cortesías, Ventas Netas.
+// Normaliza la fecha de una celda gviz a ISO (YYYY-MM-DD). Soporta celda tipo
+// fecha (v = "Date(2026,10,15)"), texto ISO ("2026-11-15") de las hojas por
+// kiosko, y texto D/M/AAAA ("15/11/2026") del Sheet consolidado.
+function celdaFechaAISO(cell) {
+  if (!cell) return null;
+  const v = cell.v, f = cell.f;
+  if (typeof v === 'string') {
+    const md = v.match(/^Date\((\d+),(\d+),(\d+)/);
+    if (md) {
+      const y = +md[1], mo = (+md[2]) + 1, d = +md[3];
+      return y + '-' + String(mo).padStart(2, '0') + '-' + String(d).padStart(2, '0');
+    }
+  }
+  let sfecha = (f != null ? f : v);
+  if (sfecha == null) return null;
+  sfecha = String(sfecha).trim();
+  let m = sfecha.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (m) return m[1] + '-' + m[2].padStart(2, '0') + '-' + m[3].padStart(2, '0');
+  m = sfecha.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (m) return m[3] + '-' + m[2].padStart(2, '0') + '-' + m[1].padStart(2, '0');
+  return sfecha;
+}
+
 async function obtenerResumenFechaSquare(cfg, fechaISO) {
   try {
     const url = cfg.gid
@@ -1043,6 +1078,26 @@ async function obtenerResumenFechaSquare(cfg, fechaISO) {
     const texto = await resp.text();
     const json = JSON.parse(texto.substring(texto.indexOf('{'), texto.lastIndexOf('}') + 1));
     const filas = json.table.rows || [];
+    // Kioskos que viven en el Sheet "Square Consolidado - Kioskos" (varios
+    // kioskos en una sola hoja): filtrar por la columna Cuenta y leer las
+    // columnas en su posicion del consolidado (Fecha, Cuenta, Location ID,
+    // Ventas Brutas, Descuentos, Ventas Netas, ...), fecha en D/M/AAAA.
+    if (cfg.consolidado) {
+      const filaCons = filas.find(fila => {
+        const c = fila.c || [];
+        const cuenta = c[1] && (c[1].v);
+        if (String(cuenta || '').trim() !== cfg.cuenta) return false;
+        return celdaFechaAISO(c[0]) === fechaISO;
+      });
+      if (!filaCons) return { ventasBrutas: 0, descuentosCortesias: 0, ventasNetas: 0, sinDatos: true };
+      const cc = filaCons.c || [];
+      return {
+        ventasBrutas: Number((cc[3] && cc[3].v) || 0),
+        descuentosCortesias: Number((cc[4] && cc[4].v) || 0),
+        ventasNetas: Number((cc[5] && cc[5].v) || 0),
+        sinDatos: false
+      };
+    }
     const filaFecha = filas.find(fila => {
       const c = fila.c || [];
       const fecha = c[0] && (c[0].f || c[0].v);
