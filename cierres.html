@@ -173,6 +173,8 @@ input[readonly]{opacity:.7;cursor:default;background:var(--surface)}
 .badge-kiosko{background:var(--blue-bg);color:var(--blue)}
 .badge-ok{background:var(--green-bg);color:var(--green)}
 .badge-warn{background:var(--red-bg);color:var(--red)}
+.dup-badge{display:inline-flex;align-items:center;justify-content:center;min-width:17px;height:17px;padding:0 5px;margin-left:5px;font-size:10px;font-weight:700;border-radius:20px;background:var(--red-bg);color:var(--red)}
+.dup-keep td{background:var(--green-bg)}
 .empty-state{text-align:center;padding:3rem 1rem;color:var(--subtle);font-size:13px}
 
 .dashboard-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:10px}
@@ -270,6 +272,7 @@ tr:last-child td{border-bottom:none}
   <button class="tab-btn active" onclick="showTab('form',this)">Registrar cierre</button>
   <button class="tab-btn" onclick="showTab('historial',this)">Historial</button>
   <button class="tab-btn" onclick="showTab('faltantes',this)">Faltantes</button>
+  <button class="tab-btn" onclick="showTab('duplicados',this)">Duplicados <span id="dup-badge" class="dup-badge" style="display:none"></span></button>
 </div>
 
 <main>
@@ -547,6 +550,19 @@ tr:last-child td{border-bottom:none}
         <tbody id="tabla-faltantes-body"><tr><td class="empty-state">Cargando…</td></tr></tbody>
       </table>
     </div>
+  </div>
+</div>
+
+<!-- ── TAB DUPLICADOS ── -->
+<div class="page" id="tab-duplicados">
+  <div class="card">
+    <p class="card-title">Cierres duplicados</p>
+    <p style="font-size:11px;color:var(--subtle);margin-bottom:1rem">Hay un duplicado cuando existe más de un cierre para el mismo kiosko en la misma fecha. La regla ya bloquea duplicados nuevos; acá aparecen los que quedaron de antes o los que lograron entrar. En cada grupo se sugiere cuál conservar (el que cuadra; si ninguno o varios cuadran, el más reciente) y se eliminan los sobrantes fila por fila con código de administrador.</p>
+    <div class="kpi-pendiente-grid" id="kpi-duplicados-grid"></div>
+  </div>
+  <div class="card">
+    <div class="tab-actions"><button class="btn-sm" onclick="cargarHistorial()">↻ Actualizar</button></div>
+    <div id="dup-lista"><div class="empty-state">Cargando…</div></div>
   </div>
 </div>
 
@@ -905,6 +921,7 @@ function showTab(tab, el) {
   el.classList.add('active');
   if (tab === 'historial') cargarHistorial();
   if (tab === 'faltantes') { if (!historialData.length) cargarHistorial(); else renderFaltantes(); }
+  if (tab === 'duplicados') { if (!historialData.length) cargarHistorial(); else renderDuplicados(); }
 }
 
 // ── TOAST ─────────────────────────────────────────────────────────
@@ -1452,6 +1469,7 @@ async function cargarHistorial() {
     renderDashboardMensual();
     renderHistorial();
     renderFaltantes();
+    renderDuplicados();
   } catch(e) {
     document.getElementById('hist-lista').innerHTML =
       '<div class="empty-state">No se pudo cargar el historial. Revisá la conexión.</div>';
@@ -1863,6 +1881,131 @@ function exportarCSVFaltantes() {
   URL.revokeObjectURL(url);
 }
 
+// ── CONTROL DE DUPLICADOS ───────────────────────────────
+// Un cierre es duplicado cuando hay más de un registro para el mismo kiosko
+// (normalizado mayúsculas/espacios) y la misma fecha yyyy-MM-dd. Se agrupa,
+// se sugiere conservar el que cuadra (si ninguno/varios cuadran, el más
+// reciente por hora) y se eliminan los sobrantes FILA POR FILA, reutilizando
+// el mismo backend eliminarCierre + código admin del Historial. No borra en
+// bloque a propósito: Jorge decide cuál se queda.
+function detectarGruposDuplicados() {
+  const grupos = {};
+  historialData.forEach(r => {
+    if (!r.fecha || !r.kiosko) return;
+    const clave = normKiosko(r.kiosko) + '|' + r.fecha;
+    (grupos[clave] = grupos[clave] || []).push(r);
+  });
+  return Object.keys(grupos).map(k => grupos[k]).filter(g => g.length > 1);
+}
+
+function actualizarBadgeDuplicados() {
+  const badge = document.getElementById('dup-badge');
+  if (!badge) return;
+  const sobrantes = detectarGruposDuplicados().reduce((s, g) => s + (g.length - 1), 0);
+  if (sobrantes > 0) { badge.textContent = sobrantes; badge.style.display = 'inline-flex'; }
+  else { badge.style.display = 'none'; }
+}
+
+// Dentro de un grupo, cuál conviene conservar: el que cuadra; si ninguno o
+// varios cuadran, el más reciente por hora.
+function idAConservar(g) {
+  const cuadran = g.filter(r => r.cajaCuadra);
+  const base = cuadran.length ? cuadran : g.slice();
+  base.sort((a, b) => (b.hora || '').localeCompare(a.hora || ''));
+  return base[0] ? base[0].id : null;
+}
+
+function renderDuplicados() {
+  actualizarBadgeDuplicados();
+  const cont = document.getElementById('dup-lista');
+  const kpiGrid = document.getElementById('kpi-duplicados-grid');
+  if (!cont) return;
+  const grupos = detectarGruposDuplicados();
+  const sobrantes = grupos.reduce((s, g) => s + (g.length - 1), 0);
+
+  if (kpiGrid) {
+    kpiGrid.innerHTML =
+      '<div class="kpi-box"><div class="kpi-val" style="color:' + (grupos.length ? 'var(--red)' : 'var(--green)') + '">' + grupos.length + '</div><div class="kpi-lbl">kiosko + fecha duplicados</div></div>' +
+      '<div class="kpi-box"><div class="kpi-val" style="color:' + (sobrantes ? 'var(--red)' : 'var(--green)') + '">' + sobrantes + '</div><div class="kpi-lbl">cierres sobrantes a depurar</div></div>';
+  }
+
+  if (!grupos.length) {
+    cont.innerHTML = '<div class="empty-state">✅ Sin cierres duplicados. Hay un solo cierre por kiosko y fecha.</div>';
+    return;
+  }
+
+  grupos.sort((a, b) => (b[0].fecha || '').localeCompare(a[0].fecha || ''));
+
+  cont.innerHTML = grupos.map(g => {
+    const idKeep = idAConservar(g);
+    const fechaLbl = g[0].fecha
+      ? new Date(g[0].fecha + 'T12:00:00').toLocaleDateString('es-CR', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' })
+      : '—';
+    const filas = g.slice().sort((a, b) => (a.hora || '').localeCompare(b.hora || '')).map(r => {
+      const keep = r.id === idKeep;
+      const dif = (r.diferenciaCaja >= 0 ? '+' : '') + fmtMoneda(r.diferenciaCaja, r.kiosko);
+      const adj = ((r.fotoSistemaUrl || r.fotoDatafonoUrl) ? '📷 ' : '') + (r.obs ? '📝' : '');
+      const accion = keep
+        ? '<span style="color:var(--subtle);font-size:11px">—</span>'
+        : '<button class="btn-secondary" style="color:var(--red);border-color:var(--red);padding:5px 10px;font-size:12px" onclick="eliminarCierrePorId(\'' + r.id + '\', this)">🗑 Eliminar</button>';
+      return '<tr class="' + (keep ? 'dup-keep' : '') + '">' +
+        '<td>' + (keep ? '<span class="badge badge-ok">Conservar</span>' : '<span class="badge badge-warn">Sobrante</span>') + '</td>' +
+        '<td>' + (r.hora || '—') + '</td>' +
+        '<td>' + (r.encargado || '—') + '</td>' +
+        '<td>' + (r.turno || '—') + '</td>' +
+        '<td style="text-align:right">' + fmtMoneda(r.cajaTotalContada, r.kiosko) + '</td>' +
+        '<td style="text-align:right">' + dif + '</td>' +
+        '<td style="text-align:center">' + (r.cajaCuadra ? '✅' : '⚠️') + '</td>' +
+        '<td style="text-align:center">' + adj + '</td>' +
+        '<td style="text-align:right">' + accion + '</td>' +
+      '</tr>';
+    }).join('');
+    return '<div class="card" style="margin-bottom:1rem">' +
+      '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:.6rem">' +
+        '<div><span class="badge badge-kiosko">' + (g[0].kiosko || '—') + '</span> <strong>' + fechaLbl + '</strong></div>' +
+        '<span style="font-size:12px;color:var(--red)">' + g.length + ' cierres · ' + (g.length - 1) + ' a eliminar</span>' +
+      '</div>' +
+      '<div class="table-wrap"><table>' +
+        '<thead><tr><th></th><th>Hora</th><th>Encargado</th><th>Turno</th><th style="text-align:right">Declarado</th><th style="text-align:right">Diferencia</th><th style="text-align:center">Cuadra</th><th style="text-align:center">Adj.</th><th></th></tr></thead>' +
+        '<tbody>' + filas + '</tbody>' +
+      '</table></div>' +
+    '</div>';
+  }).join('');
+}
+
+// Elimina un cierre por su ID (usado por el control de Duplicados). Mismo
+// backend y código admin que eliminarCierreHistorial; busca el registro en
+// historialData para mostrar los datos en la confirmación.
+async function eliminarCierrePorId(id, btn) {
+  const r = historialData.find(x => String(x.id) === String(id));
+  if (!r) { showToast('No se encontró el cierre', 'error'); return; }
+  if (!SHEETS_URL || SHEETS_URL.startsWith('TODO_')) { showToast('Configurá SHEETS_URL primero', 'error'); return; }
+  const fechaLbl = r.fecha
+    ? new Date(r.fecha + 'T12:00:00').toLocaleDateString('es-CR', { weekday: 'short', day: '2-digit', month: 'short' })
+    : '—';
+  let codigo = prompt('Código de administrador para ELIMINAR el cierre de ' + (r.kiosko || '—') + ' · ' + fechaLbl + ' · ' + (r.hora || '—') + ':');
+  if (codigo === null) return;
+  codigo = codigo.trim();
+  if (!codigo) { showToast('Falta el código de administrador', 'error'); return; }
+  if (!confirm('¿Eliminar definitivamente este cierre?\n\n' + (r.kiosko || '—') + ' · ' + fechaLbl + ' · ' + (r.encargado || '—') + '\n\nEsta acción no se puede deshacer.')) return;
+  const txt = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = 'Eliminando…'; }
+  try {
+    const resp = await fetch(SHEETS_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain' },
+      body: JSON.stringify({ type: 'eliminarCierre', id: r.id, codigo })
+    });
+    const data = await resp.json();
+    if (!data.ok) throw new Error(data.error || 'Error desconocido');
+    showToast('Cierre eliminado');
+    await cargarHistorial();
+  } catch (e) {
+    showToast('No se pudo eliminar: ' + (e && e.message ? e.message : e), 'error');
+    if (btn) { btn.disabled = false; btn.textContent = txt; }
+  }
+}
+
 // ── UTILS ─────────────────────────────────────────────────────────
 function hoy() { const d = new Date(); return d.getFullYear()+'-'+pad2(d.getMonth()+1)+'-'+pad2(d.getDate()); }
 function fmtCRC(n) { return '₡' + Math.round(n||0).toLocaleString('es-CR'); }
@@ -1875,6 +2018,7 @@ cargarKioskos();
 if (EXTRACTOR_URL) document.getElementById('ia-box-extractor').style.display = 'block';
 calcCuadre();
 cargarVentasSquare();
+cargarHistorial();
 document.getElementById('input-foto-datafono').addEventListener('change', e => handleFotoSelectDatafono(e.target.files[0]));
 
 </script>
