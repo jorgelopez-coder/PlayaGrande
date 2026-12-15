@@ -173,6 +173,7 @@ input[readonly]{opacity:.7;cursor:default;background:var(--surface)}
 .badge-kiosko{background:var(--blue-bg);color:var(--blue)}
 .badge-ok{background:var(--green-bg);color:var(--green)}
 .badge-warn{background:var(--red-bg);color:var(--red)}
+.badge-neutral{background:var(--surface);color:var(--muted)}
 .dup-badge{display:inline-flex;align-items:center;justify-content:center;min-width:17px;height:17px;padding:0 5px;margin-left:5px;font-size:10px;font-weight:700;border-radius:20px;background:var(--red-bg);color:var(--red)}
 .dup-keep td{background:var(--green-bg)}
 .empty-state{text-align:center;padding:3rem 1rem;color:var(--subtle);font-size:13px}
@@ -2058,7 +2059,52 @@ function listaFechasEnRango(desde, hasta) {
   return fechas;
 }
 
-function renderFaltantes() {
+// ── VENTAS SQUARE CONSOLIDADAS (para la matriz de Faltantes) ──────────
+// Lee UNA sola vez el Sheet "Square Consolidado - Kioskos"
+// (Resumen_Cierre_Diario, mismo que usan los KPIs de index.html) y arma un
+// mapa normKiosko(Cuenta)|fechaISO -> Ventas Netas Reales. Sirve para que un
+// dia SIN cierre pero con venta 0 registrada en Square NO se marque como
+// "Falta" sino como "venta 0" (pedido de Jorge 2026-12-15): un dia cerrado /
+// sin venta no es un cierre faltante. Si no hay fila para ese kiosko+fecha en
+// el consolidado (no es un 0 real, es falta de dato), se mantiene "Falta".
+const VENTAS_CONSOLIDADO_SHEET = '1aboleK5L_rVwCA4cZKLZrpm85O2_r93SdOc60fyj9PE';
+const VENTAS_CONSOLIDADO_GID   = '386642466';
+let ventasConsolidadoMap = null;      // normKiosko|fechaISO -> Number (Ventas Netas Reales)
+let ventasConsolidadoPromesa = null;  // cache de la promesa de carga
+function cargarVentasConsolidado() {
+  if (ventasConsolidadoMap) return Promise.resolve(ventasConsolidadoMap);
+  if (ventasConsolidadoPromesa) return ventasConsolidadoPromesa;
+  const url = `https://docs.google.com/spreadsheets/d/${VENTAS_CONSOLIDADO_SHEET}/gviz/tq?tqx=out:json&gid=${VENTAS_CONSOLIDADO_GID}`;
+  ventasConsolidadoPromesa = fetch(url)
+    .then(r => r.text())
+    .then(texto => {
+      const json = JSON.parse(texto.substring(texto.indexOf('{'), texto.lastIndexOf('}') + 1));
+      const filas = (json.table && json.table.rows) || [];
+      const mapa = {};
+      filas.forEach(fila => {
+        const c = fila.c || [];
+        const cuenta = c[1] && c[1].v;
+        const fISO = celdaFechaAISO(c[0]);
+        if (!cuenta || !fISO) return;
+        // Ventas Netas Reales (col H, idx 7) = Ventas Netas menos Devoluciones;
+        // respaldo a Ventas Netas (col F, idx 5) si H viniera vacia.
+        const neta = (c[7] && c[7].v != null) ? c[7].v : (c[5] && c[5].v);
+        mapa[normKiosko(cuenta) + '|' + fISO] = Number(neta || 0);
+      });
+      ventasConsolidadoMap = mapa;
+      return mapa;
+    })
+    .catch(e => {
+      // Si no se puede leer el consolidado, no convertimos ningun dia a
+      // "venta 0" — la matriz sigue mostrando "Falta" como antes.
+      console.error('No se pudo cargar Square Consolidado para Faltantes.', e);
+      ventasConsolidadoPromesa = null;
+      return null;
+    });
+  return ventasConsolidadoPromesa;
+}
+
+async function renderFaltantes() {
   const head = document.getElementById('tabla-faltantes-head');
   const body = document.getElementById('tabla-faltantes-body');
   const kpiGrid = document.getElementById('kpi-faltantes-grid');
@@ -2092,17 +2138,28 @@ function renderFaltantes() {
     presente[normKiosko(r.kiosko) + '|' + r.fecha] = true;
   });
 
+  // Ventas netas de Square por kiosko+fecha (consolidado). Un dia sin cierre
+  // pero con venta 0 registrada en Square no es un faltante -> "venta 0".
+  const ventas = await cargarVentasConsolidado();
+
   const fechasDesc = [...fechas].sort((a,b) => b.localeCompare(a));
   const filas = fechasDesc.map(fecha => {
     const porKiosko = {};
-    kioskosCols.forEach(k => { porKiosko[k] = !!presente[normKiosko(k) + '|' + fecha]; });
+    kioskosCols.forEach(k => {
+      const clave = normKiosko(k) + '|' + fecha;
+      if (presente[clave]) { porKiosko[k] = 'ok'; return; }
+      // Sin cierre: Square con venta registrada en 0 -> "venta 0" (no falta).
+      // Venta > 0, o sin dato en el consolidado -> se mantiene "falta".
+      const v = ventas ? ventas[clave] : undefined;
+      porKiosko[k] = (v === 0) ? 'venta0' : 'falta';
+    });
     return { fecha, porKiosko };
   });
   ultimasFilasFaltantes = filas;
 
   const faltantesPorKiosko = {};
   kioskosCols.forEach(k => { faltantesPorKiosko[k] = 0; });
-  filas.forEach(f => kioskosCols.forEach(k => { if (!f.porKiosko[k]) faltantesPorKiosko[k]++; }));
+  filas.forEach(f => kioskosCols.forEach(k => { if (f.porKiosko[k] === 'falta') faltantesPorKiosko[k]++; }));
 
   kpiGrid.innerHTML = kioskosCols.map(k => `
     <div class="kpi-box">
@@ -2112,10 +2169,12 @@ function renderFaltantes() {
 
   body.innerHTML = filas.map(f => `<tr>
     <td>${fechaLblFaltantes(f.fecha)}</td>
-    ${kioskosCols.map(k => f.porKiosko[k]
-      ? `<td><span class="badge badge-ok">✅</span></td>`
-      : `<td><span class="badge badge-warn">⚠️ Falta</span></td>`
-    ).join('')}
+    ${kioskosCols.map(k => {
+      const e = f.porKiosko[k];
+      if (e === 'ok')     return `<td><span class="badge badge-ok">✅</span></td>`;
+      if (e === 'venta0') return `<td><span class="badge badge-neutral">venta 0</span></td>`;
+      return `<td><span class="badge badge-warn">⚠️ Falta</span></td>`;
+    }).join('')}
   </tr>`).join('');
 }
 
@@ -2131,7 +2190,7 @@ function toCSVFaltantes(headers, rows) {
 function exportarCSVFaltantes() {
   if (!ultimasFilasFaltantes.length) { showToast('No hay datos para exportar', 'error'); return; }
   const headers = ['Fecha', ...KIOSKOS];
-  const rows = ultimasFilasFaltantes.map(f => [f.fecha, ...KIOSKOS.map(k => f.porKiosko[k] ? 'OK' : 'FALTA')]);
+  const rows = ultimasFilasFaltantes.map(f => [f.fecha, ...KIOSKOS.map(k => ({ok:'OK',venta0:'VENTA 0',falta:'FALTA'}[f.porKiosko[k]] || 'FALTA'))]);
   const contenido = toCSVFaltantes(headers, rows);
   const blob = new Blob(['﻿' + contenido], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
