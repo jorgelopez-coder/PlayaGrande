@@ -175,8 +175,13 @@ select{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/
 .tipo-btn:hover{border-color:var(--border-h)}
 .tipo-btn.sel-receta{border-color:var(--purple);background:var(--purple-bg);color:var(--purple)}
 .tipo-btn.sel-subreceta{border-color:var(--teal);background:var(--teal-bg);color:var(--teal)}
+.tipo-btn.sel-porcionado{border-color:var(--amber);background:var(--amber-bg);color:var(--amber)}
 .badge-sub{font-size:10px;padding:2px 6px;border-radius:20px;background:var(--teal-bg);color:var(--teal);font-weight:500}
 .badge-rec{font-size:10px;padding:2px 6px;border-radius:20px;background:var(--purple-bg);color:var(--purple);font-weight:500}
+.badge-por{font-size:10px;padding:2px 6px;border-radius:20px;background:var(--amber-bg);color:var(--amber);font-weight:500}
+.rec-group-title{font-size:13px;font-weight:700;color:var(--text);margin:20px 0 10px;display:flex;align-items:center;gap:8px}
+.rec-group-title:first-child{margin-top:0}
+.rec-group-title .rec-group-count{font-size:11px;font-weight:600;color:var(--muted)}
 
 /* ── Tab Platos ──────────────────────────────────────────────────── */
 .plt-toolbar{display:flex;gap:8px;margin-bottom:1rem;flex-wrap:wrap;align-items:center}
@@ -465,20 +470,26 @@ select{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/
 
 <div class="card">
   <div class="card-title-row">
-    <p class="card-title">Subrecetas reutilizables</p>
-    <button class="btn-primary" onclick="nuevaReceta('subreceta')">+ Nueva subreceta</button>
+    <p class="card-title">Recetas, Subrecetas y porciones</p>
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <button class="btn-primary" onclick="nuevaReceta('subreceta')">+ Nueva subreceta</button>
+      <button class="btn-primary" onclick="nuevaReceta('porcionado')">+ Nuevo porcionado</button>
+    </div>
   </div>
   <p style="font-size:12.5px;color:var(--muted);margin-bottom:1rem">
-    Una <b>subreceta</b> (un barril de cerveza, una salsa base, un mix de cóctel) no pertenece a ningún plato:
-    se usa como ingrediente dentro de otras recetas y su costo se reparte por proporción de su rendimiento.
-    Las recetas de plato ya no viven acá — se editan dentro de la ficha del plato, en la pestaña Menú.
+    Tres tipos de ficha, cada una identificada por su etiqueta:
+    <b>Receta</b> — receta final de un plato, compuesta de ingredientes, subrecetas o porciones (se crea y edita dentro de la ficha del plato, en la pestaña Menú);
+    <b>Subreceta</b> — un proceso (salsa base, mix de cóctel, un barril) hecho de ingredientes u otras subrecetas, que se usa dentro de recetas;
+    <b>Porcionado</b> — se convierte en un ingrediente para recetas o subrecetas.
+    Subrecetas y porciones reparten su costo por proporción de su rendimiento.
   </p>
   <div class="rec-toolbar">
-    <input type="text" id="rec-buscar" placeholder="Buscar subreceta…" oninput="renderRecetas()"/>
+    <input type="text" id="rec-buscar" placeholder="Buscar por nombre…" oninput="renderRecetas()"/>
     <select id="rec-filtro-tipo" onchange="renderRecetas()">
-      <option value="subreceta" selected>Solo subrecetas</option>
-      <option value="">Incluir también recetas de plato</option>
+      <option value="" selected>Todos los tipos</option>
       <option value="receta">Solo recetas de plato</option>
+      <option value="subreceta">Solo subrecetas</option>
+      <option value="porcionado">Solo porcionados</option>
     </select>
   </div>
   <div id="rec-lista"><div class="empty-state">Cargando…</div></div>
@@ -783,7 +794,7 @@ select{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/
               Agregar ingrediente
             </button>
             <button type="button" class="btn-sm" onclick="abrirCopiarIngredientes()">&#10697; Copiar de otra receta</button>
-            <button type="button" class="btn-add" style="margin-top:0" onclick="abrirNuevoProductoEstandar()"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="8" y1="3" x2="8" y2="13"/><line x1="3" y1="8" x2="13" y2="8"/></svg> Nuevo producto estándar</button>
+            <button type="button" class="btn-add" style="margin-top:0" onclick="window.open('maestro-productos.html?penuevo=1','_blank','noopener')" title="Abrir el Catálogo de Producto Estándar en el Maestro (pestaña nueva) para crear uno nuevo"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="8" y1="3" x2="8" y2="13"/><line x1="3" y1="8" x2="13" y2="8"/></svg> Nuevo producto estándar</button>
           </div>
           <div id="pm-receta-info" style="font-size:12px;color:var(--muted);margin-top:1rem"></div>
         </div>
@@ -858,7 +869,8 @@ select{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/
       <input type="hidden" id="rm-id"/>
       <div class="tipo-strip">
         <button type="button" class="tipo-btn sel-receta" id="rm-tipo-receta-btn" onclick="setTipoReceta('receta')">🍽 Receta de plato</button>
-        <button type="button" class="tipo-btn" id="rm-tipo-subreceta-btn" onclick="setTipoReceta('subreceta')">🧪 Subreceta (reutilizable)</button>
+        <button type="button" class="tipo-btn" id="rm-tipo-subreceta-btn" onclick="setTipoReceta('subreceta')">🧪 Subreceta</button>
+        <button type="button" class="tipo-btn" id="rm-tipo-porcionado-btn" onclick="setTipoReceta('porcionado')">🔪 Porcionado</button>
       </div>
       <input type="hidden" id="rm-tipo" value="receta"/>
 
@@ -868,7 +880,7 @@ select{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/
         <div class="field-hint" id="rm-plato-hint"></div>
       </div>
       <div class="field" id="rm-nombre-wrap" style="display:none">
-        <label>Nombre de la subreceta <span class="req">*</span></label>
+        <label id="rm-nombre-label">Nombre de la subreceta <span class="req">*</span></label>
         <input type="text" id="rm-nombre" placeholder="ej: Barril IPA Local, Salsa base para ceviche"/>
       </div>
 
@@ -1451,7 +1463,7 @@ async function cargarMenuRecetas() {
     } catch (e) { ingredientes = []; corrupta = true; }
     return {
       id: r['ID'] || '',
-      tipo: r['Tipo'] === 'subreceta' ? 'subreceta' : 'receta',
+      tipo: (r['Tipo'] === 'subreceta' || r['Tipo'] === 'porcionado') ? r['Tipo'] : 'receta',
       nombre: r['Nombre'] || '',
       platoId: r['PlatoId'] || '',
       rendimiento: Number(r['Rendimiento']) || 0,
@@ -1503,8 +1515,8 @@ function fuentesIngrediente(excluirRecetaId) {
     tipoFuente: 'producto', ref: p.clave, nombre: p.nombre,
     unidad: p.unidadReceta, costo: p.costoRealReceta || p.costoPorUnidad || 0
   }));
-  const subrecetas = RECETAS.filter(r => r.tipo === 'subreceta' && r.id !== excluirRecetaId).map(r => ({
-    tipoFuente: 'subreceta', ref: r.id, nombre: r.nombre + ' (subreceta)',
+  const subrecetas = RECETAS.filter(r => (r.tipo === 'subreceta' || r.tipo === 'porcionado') && r.id !== excluirRecetaId).map(r => ({
+    tipoFuente: 'subreceta', ref: r.id, nombre: r.nombre + (r.tipo === 'porcionado' ? ' (porcionado)' : ' (subreceta)'),
     unidad: r.unidadRendimiento, costo: r.costoPorUnidadRendimiento || 0
   }));
   return [...productos, ...subrecetas];
@@ -2475,15 +2487,15 @@ function duplicarReceta(id) {
   RECETA_ORIGINAL_ID = '';
   EDITANDO_RECETA = {
     id: '', tipo: r.tipo, platoId: '',
-    nombre: r.tipo === 'subreceta'
-      ? nombreCopia_(r.nombre, RECETAS.filter(x => x.tipo === 'subreceta').map(x => x.nombre))
+    nombre: (r.tipo === 'subreceta' || r.tipo === 'porcionado')
+      ? nombreCopia_(r.nombre, RECETAS.filter(x => x.tipo === r.tipo).map(x => x.nombre))
       : nombreCopia_(nombreVisibleReceta(r), []),
     rendimiento: r.rendimiento,
     unidadRendimiento: r.unidadRendimiento,
     ingredientes: JSON.parse(JSON.stringify(r.ingredientes || []))
   };
-  if (r.tipo !== 'subreceta') EDITANDO_RECETA.nombre = '';
-  abrirModalRecetaConEstado('Duplicar ' + (r.tipo === 'subreceta' ? 'subreceta' : 'receta'), false);
+  if (r.tipo === 'receta') EDITANDO_RECETA.nombre = '';
+  abrirModalRecetaConEstado('Duplicar ' + (r.tipo === 'porcionado' ? 'porcionado' : (r.tipo === 'subreceta' ? 'subreceta' : 'receta')), false);
   showToast('Copia lista — ponéle nombre y guardá.');
 }
 
@@ -2568,7 +2580,7 @@ function renderRecetas() {
 
   const cont = document.getElementById('rec-lista');
   if (!RECETAS.length) {
-    cont.innerHTML = '<div class="empty-state">Todavía no hay recetas. Tocá "+ Nueva receta" para armar la primera.</div>';
+    cont.innerHTML = '<div class="empty-state">Todavía no hay subrecetas ni porciones. Tocá "+ Nueva subreceta" o "+ Nuevo porcionado" para armar la primera.</div>';
     return;
   }
   if (!filtradas.length) {
@@ -2576,9 +2588,10 @@ function renderRecetas() {
     return;
   }
 
-  cont.innerHTML = filtradas.map(r => {
-    const isSub = r.tipo === 'subreceta';
-    const badge = isSub ? '<span class="badge-sub">Subreceta</span>' : '<span class="badge-rec">Receta</span>';
+  const tarjetaReceta = (r) => {
+    const badge = r.tipo === 'porcionado'
+      ? '<span class="badge-por">Porcionado</span>'
+      : (r.tipo === 'subreceta' ? '<span class="badge-sub">Subreceta</span>' : '<span class="badge-rec">Receta</span>');
     const nombreVisible = nombreVisibleReceta(r);
     const filasIng = r.ingredientes.map(ing => {
       const fuente = fuentesIngrediente(r.id).find(f => f.tipoFuente === ing.tipoFuente && f.ref === ing.ref);
@@ -2616,11 +2629,22 @@ function renderRecetas() {
           </div>
         </div>
       </div>`;
+  };
+
+  const grupos = [
+    { tipo: 'receta', titulo: 'Recetas' },
+    { tipo: 'subreceta', titulo: 'Subrecetas' },
+    { tipo: 'porcionado', titulo: 'Porciones' }
+  ];
+  cont.innerHTML = grupos.map(g => {
+    const items = filtradas.filter(r => r.tipo === g.tipo);
+    if (!items.length) return '';
+    return `<div class="rec-group-title">${g.titulo} <span class="rec-group-count">(${items.length})</span></div>` + items.map(tarjetaReceta).join('');
   }).join('');
 }
 
 function nombreVisibleReceta(r) {
-  if (r.tipo === 'subreceta') return r.nombre || '(sin nombre)';
+  if (r.tipo === 'subreceta' || r.tipo === 'porcionado') return r.nombre || '(sin nombre)';
   const plato = PLATOS.find(p => p.id === r.platoId);
   return plato ? plato.nombre : (r.nombre || '(plato no encontrado)');
 }
@@ -2640,7 +2664,7 @@ function nuevaReceta(tipoDefault, platoIdDefault) {
     id: '', tipo: tipo, nombre: '', platoId: platoIdDefault || '',
     rendimiento: '', unidadRendimiento: '', ingredientes: [{ tipoFuente:'producto', ref:'', nombre:'', unidad:'', cantidad:'' }]
   };
-  abrirModalRecetaConEstado(tipo === 'subreceta' ? 'Nueva subreceta' : 'Nueva receta', false);
+  abrirModalRecetaConEstado(tipo === 'porcionado' ? 'Nuevo porcionado' : (tipo === 'subreceta' ? 'Nueva subreceta' : 'Nueva receta'), false);
 }
 
 function abrirReceta(id) {
@@ -2648,7 +2672,7 @@ function abrirReceta(id) {
   if (!r) return;
   RECETA_ORIGINAL_ID = id;
   EDITANDO_RECETA = JSON.parse(JSON.stringify(r));
-  abrirModalRecetaConEstado('Editar ' + (r.tipo === 'subreceta' ? 'subreceta' : 'receta'), true);
+  abrirModalRecetaConEstado('Editar ' + (r.tipo === 'porcionado' ? 'porcionado' : (r.tipo === 'subreceta' ? 'subreceta' : 'receta')), true);
 }
 
 function abrirModalRecetaConEstado(titulo, esEdicion) {
@@ -2696,9 +2720,12 @@ function setTipoReceta(tipo, sinTocarPlato) {
   document.getElementById('rm-tipo').value = tipo;
   document.getElementById('rm-tipo-receta-btn').className = 'tipo-btn' + (tipo==='receta' ? ' sel-receta' : '');
   document.getElementById('rm-tipo-subreceta-btn').className = 'tipo-btn' + (tipo==='subreceta' ? ' sel-subreceta' : '');
+  document.getElementById('rm-tipo-porcionado-btn').className = 'tipo-btn' + (tipo==='porcionado' ? ' sel-porcionado' : '');
   document.getElementById('rm-plato-wrap').style.display = tipo === 'receta' ? '' : 'none';
-  document.getElementById('rm-nombre-wrap').style.display = tipo === 'subreceta' ? '' : 'none';
-  if (!sinTocarPlato && tipo === 'subreceta') EDITANDO_RECETA.platoId = '';
+  document.getElementById('rm-nombre-wrap').style.display = tipo === 'receta' ? 'none' : '';
+  const lblNombre = document.getElementById('rm-nombre-label');
+  if (lblNombre) lblNombre.innerHTML = (tipo === 'porcionado' ? 'Nombre del porcionado' : 'Nombre de la subreceta') + ' <span class="req">*</span>';
+  if (!sinTocarPlato && tipo !== 'receta') EDITANDO_RECETA.platoId = '';
   renderIngredientesModal();
 }
 
@@ -2920,7 +2947,7 @@ async function guardarReceta() {
   if (!rendimiento || rendimiento <= 0) { showToast('El rendimiento debe ser mayor a 0.', 'error'); return; }
   if (!unidadRendimiento) { showToast('Ingresá la unidad de rendimiento.', 'error'); return; }
   if (tipo === 'receta' && !platoId) { showToast('Seleccioná a qué plato pertenece esta receta.', 'error'); return; }
-  if (tipo === 'subreceta' && !nombre) { showToast('Ingresá el nombre de la subreceta.', 'error'); return; }
+  if (tipo !== 'receta' && !nombre) { showToast('Ingresá el nombre ' + (tipo === 'porcionado' ? 'del porcionado' : 'de la subreceta') + '.', 'error'); return; }
   const sinCoincidencia = EDITANDO_RECETA.ingredientes.find(ing => !ing.ref && (ing.nombre||'').trim());
   if (sinCoincidencia) { showToast(`"${sinCoincidencia.nombre}" no coincide con ningún ingrediente — elegilo de las opciones sugeridas.`, 'error'); return; }
   const ingredientesValidos = EDITANDO_RECETA.ingredientes.filter(ing => ing.ref && Number(ing.cantidad) > 0);
@@ -2946,7 +2973,7 @@ async function guardarReceta() {
 
 async function eliminarRecetaActual() {
   if (!EDITANDO_RECETA || !EDITANDO_RECETA.id) return;
-  const ok = await confirmModal(`¿Eliminar esta ${EDITANDO_RECETA.tipo === 'subreceta' ? 'subreceta' : 'receta'}? Esta acción no se puede deshacer.`, 'Eliminar receta');
+  const ok = await confirmModal(`¿Eliminar ${EDITANDO_RECETA.tipo === 'porcionado' ? 'este porcionado' : 'esta ' + (EDITANDO_RECETA.tipo === 'subreceta' ? 'subreceta' : 'receta')}? Esta acción no se puede deshacer.`, 'Eliminar');
   if (!ok) return;
   try {
     await postAP({ modulo: 'menu_receta_eliminar', id: EDITANDO_RECETA.id });
