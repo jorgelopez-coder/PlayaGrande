@@ -226,6 +226,37 @@ tbody tr:last-child td{border-bottom:none}
 #view-historial .st-cargado{background:var(--accent-bg);color:var(--accent-text)}
 #view-historial .st-cerrado{background:var(--inc-bg);color:var(--inc-text)}
 #view-historial .empty-state{text-align:center;padding:50px 20px;color:var(--text3)}
+#view-colaborador .hist-sub{font-size:13px;color:var(--text2);margin-bottom:16px}
+#view-colaborador .status-msg{font-size:12px;color:var(--text2);margin-bottom:12px}
+#view-colaborador .summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:20px}
+#view-colaborador .metric{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-lg);padding:12px 16px;box-shadow:var(--shadow)}
+#view-colaborador .metric-lbl{font-size:11px;font-weight:500;color:var(--text3);text-transform:uppercase;letter-spacing:.04em;margin-bottom:5px}
+#view-colaborador .metric-val{font-size:20px;font-weight:600;color:var(--text)}
+#view-colaborador .empty-state{text-align:center;padding:50px 20px;color:var(--text3)}
+.colab-controls{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end;margin:14px 0 18px;padding:14px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-lg)}
+.colab-controls .field{display:flex;flex-direction:column;gap:4px}
+.colab-controls .field label{font-size:11px;font-weight:600;color:var(--text3);text-transform:uppercase;letter-spacing:.03em}
+.colab-controls input[type=date]{width:150px}
+.colab-quick{display:flex;gap:6px;flex-wrap:wrap}
+.colab-list{display:flex;flex-direction:column;gap:10px}
+.colab-card{border:1px solid var(--border);border-radius:var(--radius-lg);background:var(--surface);box-shadow:var(--shadow);overflow:hidden}
+.colab-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;cursor:pointer}
+.colab-head:hover{background:var(--surface2)}
+.colab-name{font-size:14.5px;font-weight:600;color:var(--text);display:flex;align-items:center;gap:8px}
+.colab-caret{font-size:11px;color:var(--text3)}
+.colab-tot{font-size:13px;color:var(--text2);white-space:nowrap}
+.colab-tot strong{color:var(--text)}
+.colab-kchips{display:flex;flex-wrap:wrap;gap:6px;padding:0 16px 12px 40px}
+.colab-kchip{font-size:11.5px;background:var(--accent-bg);color:var(--accent-text);border-radius:12px;padding:3px 10px;font-weight:500}
+.colab-aus{font-size:11.5px;background:var(--pend-bg);color:var(--pend-text);border-radius:12px;padding:3px 10px;font-weight:500}
+.colab-detail{border-top:1px solid var(--border);padding:8px 16px 14px;overflow-x:auto}
+.colab-dtable{width:100%;border-collapse:collapse}
+.colab-dtable thead th{font-size:10.5px;font-weight:600;color:var(--text2);text-transform:uppercase;letter-spacing:.03em;padding:7px 8px;border-bottom:1px solid var(--border);text-align:left;white-space:nowrap}
+.colab-dtable thead th:last-child{text-align:right}
+.colab-dtable tbody td{font-size:12.5px;color:var(--text);padding:7px 8px;border-bottom:1px solid var(--border);vertical-align:top}
+.colab-dtable tbody tr:last-child td{border-bottom:none}
+.colab-estlbl{font-size:12px;color:var(--text2)}
+.colab-nota{font-size:11px;color:var(--text3)}
 </style>
 </head>
 <body>
@@ -246,6 +277,7 @@ tbody tr:last-child td{border-bottom:none}
   <div class="view-switch">
     <button type="button" class="vtab active" data-view="editor" onclick="switchView('editor')">&#128197; Horario de trabajo</button>
     <button type="button" class="vtab" data-view="historial" onclick="switchView('historial')">&#128202; Historial por kiosko</button>
+    <button type="button" class="vtab" data-view="colaborador" onclick="switchView('colaborador')">&#128100; Por colaborador</button>
   </div>
 
   <div id="view-editor">
@@ -343,6 +375,27 @@ tbody tr:last-child td{border-bottom:none}
       <div class="legend-item"><span class="legend-dot" style="background:var(--inc-bg)"></span>Cerrado &mdash; bloqueado y enviado</div>
     </div>
     <div id="hist-contenido"></div>
+  </div>
+
+  <div id="view-colaborador" style="display:none">
+    <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:4px">
+      <h1 style="font-size:20px;font-weight:600">D&iacute;as y horas por colaborador</h1>
+      <button class="btn btn-sm" onclick="cargarColaboradores()">&#8635; Actualizar</button>
+    </div>
+    <p class="hist-sub">Horas trabajadas por colaborador en un rango de fechas. El total consolida todos los kioskos donde trabaj&oacute; (incluye coberturas) y se desglosa por kiosko.</p>
+    <div class="colab-controls">
+      <div class="field"><label>Desde</label><input type="date" id="colab-desde" onchange="cargarColaboradores()"/></div>
+      <div class="field"><label>Hasta</label><input type="date" id="colab-hasta" onchange="cargarColaboradores()"/></div>
+      <div class="colab-quick">
+        <button class="btn btn-ghost btn-sm" onclick="colabRango('semana')">Esta semana</button>
+        <button class="btn btn-ghost btn-sm" onclick="colabRango('quincena')">Quincena actual</button>
+        <button class="btn btn-ghost btn-sm" onclick="colabRango('mes')">Este mes</button>
+      </div>
+      <input type="text" id="colab-filtro" placeholder="Filtrar colaborador&hellip;" oninput="renderColaboradores()" style="margin-left:auto;width:200px"/>
+    </div>
+    <div class="status-msg" id="colab-status"></div>
+    <div id="colab-resumen"></div>
+    <div id="colab-contenido"></div>
   </div>
 </main>
 <div class="toast" id="toast"></div>
@@ -943,11 +996,12 @@ async function cerrarSemana(){
   if(!r){ if(btn){btn.disabled=false;btn.innerHTML='&#128274; Cerrar horario';} return }
   const pdfBase64=pdfABase64(r.pdf);
 
+  if(btn){btn.textContent='Subiendo PDF…';}
   try{
-    const resp=await fetch(APPS_SCRIPT_URL,{
+    const resp=await fetchConTimeout(APPS_SCRIPT_URL,{
       method:'POST',
       body:new URLSearchParams({data:JSON.stringify({modulo:'cerrar_horario',semana_inicio:semana,pdf_base64:pdfBase64,kiosko:r.kiosko})})
-    });
+    },90000);
     const out=await resp.json();
     if(!out.ok){toast('Error al cerrar: '+(out.error||'desconocido'));return}
     semanaCerrada=true;
@@ -1867,7 +1921,7 @@ async function generarPDF(){
 
   let canvas;
   try{
-    canvas=await html2canvas(holder,{scale:2,backgroundColor:'#ffffff'});
+    canvas=await html2canvas(holder,{scale:1.5,backgroundColor:'#ffffff'});
   }finally{
     document.body.removeChild(holder);
   }
@@ -1878,15 +1932,15 @@ async function generarPDF(){
   const pageH=pdf.internal.pageSize.getHeight();
   const imgW=pageW;
   const imgH=canvas.height*imgW/canvas.width;
-  const imgData=canvas.toDataURL('image/png');
+  const imgData=canvas.toDataURL('image/jpeg',0.72);
 
   let heightLeft=imgH,position=0;
-  pdf.addImage(imgData,'PNG',0,position,imgW,imgH);
+  pdf.addImage(imgData,'JPEG',0,position,imgW,imgH);
   heightLeft-=pageH;
   while(heightLeft>0){
     position=heightLeft-imgH;
     pdf.addPage();
-    pdf.addImage(imgData,'PNG',0,position,imgW,imgH);
+    pdf.addImage(imgData,'JPEG',0,position,imgW,imgH);
     heightLeft-=pageH;
   }
 
@@ -1930,17 +1984,200 @@ let histCargando=false;
 function switchView(view){
   const editor=document.getElementById('view-editor');
   const hist=document.getElementById('view-historial');
+  const colab=document.getElementById('view-colaborador');
   document.querySelectorAll('.view-switch .vtab').forEach(b=>{
     b.classList.toggle('active', b.dataset.view===view);
   });
-  if(view==='historial'){
-    editor.style.display='none';
-    hist.style.display='block';
-    cargarHistorial(); // siempre refresca para reflejar lo recién guardado/cerrado
-  }else{
-    hist.style.display='none';
-    editor.style.display='block';
-  }
+  editor.style.display=(view==='editor')?'block':'none';
+  hist.style.display=(view==='historial')?'block':'none';
+  if(colab) colab.style.display=(view==='colaborador')?'block':'none';
+  if(view==='historial'){ cargarHistorial(); } // siempre refresca para reflejar lo recién guardado/cerrado
+  if(view==='colaborador'){ colabInit(); }
+}
+
+/* ============================================================
+   VISTA POR COLABORADOR — dias y horas trabajadas en un rango
+   Lee la hoja "Horarios" (modulo=horarios con desde/hasta) y
+   consolida por colaborador. Los turnos de cobertura ya se
+   guardan como Estado='trabajo' en el kiosko DESTINO, asi que
+   consolidar por la columna Kiosko da el total real sin doble
+   contar; los marcadores Estado='cubre' del kiosko origen se
+   ignoran. Respeta los kioskos permitidos del rol.
+   ============================================================ */
+let _colabRegs=null, _colabCargando=false;
+
+function fmtHoras(x){ if(!x) return '0'; const r=Math.round(x*10)/10; return (r%1===0? r.toFixed(0): r.toFixed(1)); }
+function diaSemana(iso){ const d=new Date(iso+'T00:00:00'); return DAYS[(d.getDay()+6)%7]; }
+function fechaCorta(iso){ const d=new Date(iso+'T00:00:00'); return String(d.getDate()).padStart(2,'0')+'/'+String(d.getMonth()+1).padStart(2,'0'); }
+
+function colabInit(){
+  const el=document.getElementById('colab-desde');
+  if(!el.value){ colabRango('quincena'); }
+  else if(!_colabRegs){ cargarColaboradores(); }
+}
+
+function quincenaActual(ref){
+  // Cortes de planilla 13 y 29: 1a quincena = 30 del mes anterior al 13; 2a = 14 al 29.
+  const y=ref.getFullYear(), m=ref.getMonth(), d=ref.getDate();
+  const clamp=function(yy,mm,dd){ const max=new Date(yy,mm+1,0).getDate(); const x=Math.min(dd,max); return fmt(new Date(yy,mm,x)); };
+  if(d>=14 && d<=29) return {desde:clamp(y,m,14), hasta:clamp(y,m,29)};
+  if(d>=30){ const n=new Date(y,m+1,1); return {desde:clamp(y,m,30), hasta:clamp(n.getFullYear(),n.getMonth(),13)}; }
+  const pv=new Date(y,m-1,1); return {desde:clamp(pv.getFullYear(),pv.getMonth(),30), hasta:clamp(y,m,13)};
+}
+
+function colabRango(tipo){
+  const hoy=new Date();
+  let desde, hasta;
+  if(tipo==='semana'){ const l=getMondayOf(hoy); const d=new Date(l); d.setDate(l.getDate()+6); desde=fmt(l); hasta=fmt(d); }
+  else if(tipo==='mes'){ const y=hoy.getFullYear(), m=hoy.getMonth(); desde=fmt(new Date(y,m,1)); hasta=fmt(new Date(y,m+1,0)); }
+  else { const q=quincenaActual(hoy); desde=q.desde; hasta=q.hasta; }
+  document.getElementById('colab-desde').value=desde;
+  document.getElementById('colab-hasta').value=hasta;
+  cargarColaboradores();
+}
+
+async function cargarColaboradores(){
+  if(_colabCargando) return;
+  const desde=document.getElementById('colab-desde').value, hasta=document.getElementById('colab-hasta').value;
+  const st=document.getElementById('colab-status');
+  if(!desde||!hasta){ st.textContent='Eleg\u00ed un rango de fechas.'; return; }
+  if(desde>hasta){ st.textContent='El "Desde" no puede ser mayor que el "Hasta".'; return; }
+  _colabCargando=true;
+  st.textContent='Cargando\u2026';
+  document.getElementById('colab-resumen').innerHTML='';
+  document.getElementById('colab-contenido').innerHTML='';
+  try{
+    const resp=await fetchConTimeout(APPS_SCRIPT_URL+'?modulo=horarios&desde='+encodeURIComponent(desde)+'&hasta='+encodeURIComponent(hasta));
+    const data=await resp.json();
+    if(!data.ok||!Array.isArray(data.registros)) throw new Error(data.error||'No se pudo leer Horarios');
+    _colabRegs=data.registros.filter(function(r){ const f=(r['Fecha']||''); return f>=desde && f<=hasta; });
+    st.textContent='';
+    renderColaboradores();
+  }catch(e){
+    st.textContent='Error: '+(e.message||e);
+  }finally{ _colabCargando=false; }
+}
+
+function _colabAgg(){
+  const perm = (PORTAL_SESION && PORTAL_SESION.kioskos && PORTAL_SESION.kioskos!=='todos') ? PORTAL_SESION.kioskos.map(normTxt) : null;
+  const map={};
+  (_colabRegs||[]).forEach(function(r){
+    const est=normTxt(r['Estado'])||'trabajo';
+    if(est==='libre'||est==='cubre') return;
+    const kiosko=(r['Kiosko']||'').toString().trim();
+    if(perm && perm.indexOf(normTxt(kiosko))<0) return;
+    const nombre=(r['Colaborador']||'').toString().trim();
+    if(!nombre) return;
+    const key=normTxt(nombre);
+    if(!map[key]) map[key]={name:nombre, dias:0, horas:0, kioskos:{}, aus:{vacaciones:0,incapacidad:0,permiso:0,otro:0}, detalle:[]};
+    const o=map[key];
+    const fecha=(r['Fecha']||'');
+    if(est==='trabajo'){
+      let h=parseFloat(r['Horas']);
+      if(isNaN(h)||h===0){ h=calcTramo(r['Hora entrada'],r['Hora salida']); const i2=r['Hora entrada 2'], o2=r['Hora salida 2']; if(i2&&o2) h+=calcTramo(i2,o2); }
+      o.dias+=1; o.horas+=h;
+      if(!o.kioskos[kiosko]) o.kioskos[kiosko]={dias:0,horas:0};
+      o.kioskos[kiosko].dias+=1; o.kioskos[kiosko].horas+=h;
+      o.detalle.push({fecha:fecha,kiosko:kiosko,est:est,horas:h,in:r['Hora entrada']||'',out:r['Hora salida']||'',in2:r['Hora entrada 2']||'',out2:r['Hora salida 2']||'',nota:r['Nota']||''});
+    }else{
+      if(o.aus[est]!==undefined) o.aus[est]+=1; else o.aus.otro+=1;
+      o.detalle.push({fecha:fecha,kiosko:kiosko,est:est,horas:0,det:r['Detalle']||'',nota:r['Nota']||''});
+    }
+  });
+  return map;
+}
+
+function _colabArr(){
+  const map=_colabAgg();
+  const filtro=normTxt(document.getElementById('colab-filtro').value);
+  let arr=Object.keys(map).map(function(k){return map[k];});
+  if(filtro) arr=arr.filter(function(o){return normTxt(o.name).indexOf(filtro)>=0;});
+  arr.sort(function(a,b){return a.name.localeCompare(b.name,'es');});
+  return arr;
+}
+
+function renderColaboradores(){
+  if(!_colabRegs) return;
+  const arr=_colabArr();
+  const totHoras=arr.reduce(function(s,o){return s+o.horas;},0);
+  const totDias=arr.reduce(function(s,o){return s+o.dias;},0);
+  document.getElementById('colab-resumen').innerHTML =
+    '<div class="summary">'+
+    '<div class="metric"><div class="metric-lbl">Colaboradores</div><div class="metric-val">'+arr.length+'</div></div>'+
+    '<div class="metric"><div class="metric-lbl">D\u00edas trabajados</div><div class="metric-val">'+totDias+'</div></div>'+
+    '<div class="metric"><div class="metric-lbl">Horas trabajadas</div><div class="metric-val">'+fmtHoras(totHoras)+'h</div></div>'+
+    '</div>';
+  const cont=document.getElementById('colab-contenido');
+  if(!arr.length){ cont.innerHTML='<div class="empty-state">Sin registros de horario en este rango.</div>'; return; }
+  let html='<div style="display:flex;justify-content:flex-end;margin-bottom:10px"><button class="btn btn-sm" onclick="colabExportCSV()">&#8595; Descargar CSV</button></div><div class="colab-list">';
+  arr.forEach(function(o,idx){
+    const kchips=Object.keys(o.kioskos).sort().map(function(k){ const kk=o.kioskos[k]; return '<span class="colab-kchip">'+esc(k||'\u2014')+': '+kk.dias+'d \u00b7 '+fmtHoras(kk.horas)+'h</span>'; }).join('');
+    const ap=[];
+    if(o.aus.vacaciones) ap.push(o.aus.vacaciones+' vac');
+    if(o.aus.incapacidad) ap.push(o.aus.incapacidad+' inc');
+    if(o.aus.permiso) ap.push(o.aus.permiso+' permiso');
+    if(o.aus.otro) ap.push(o.aus.otro+' otro');
+    const ausTxt=ap.length?'<span class="colab-aus">'+ap.join(' \u00b7 ')+'</span>':'';
+    html+='<div class="colab-card">'+
+      '<div class="colab-head" onclick="colabToggle('+idx+')">'+
+        '<div class="colab-name"><span class="colab-caret" id="colab-caret-'+idx+'">\u25b8</span> '+esc(o.name)+'</div>'+
+        '<div class="colab-tot"><strong>'+o.dias+'</strong> d\u00edas \u00b7 <strong>'+fmtHoras(o.horas)+'h</strong></div>'+
+      '</div>'+
+      '<div class="colab-kchips">'+kchips+ausTxt+'</div>'+
+      '<div class="colab-detail" id="colab-detail-'+idx+'" style="display:none">'+colabDetalleHTML(o)+'</div>'+
+    '</div>';
+  });
+  html+='</div>';
+  cont.innerHTML=html;
+}
+
+function colabDetalleHTML(o){
+  const det=o.detalle.slice().sort(function(a,b){return a.fecha<b.fecha?-1:(a.fecha>b.fecha?1:0);});
+  const EST={vacaciones:'\ud83c\udf34 Vacaciones',incapacidad:'\ud83c\udfe5 Incapacidad',permiso:'\ud83d\udccb Permiso sin goce',otro:'\ud83d\udccc Otro'};
+  let t='<table class="colab-dtable"><thead><tr><th>Fecha</th><th>D\u00eda</th><th>Kiosko</th><th>Horario</th><th>Horas</th></tr></thead><tbody>';
+  det.forEach(function(d){
+    let horario, horas;
+    if(d.est==='trabajo'){
+      horario=(d.in&&d.out)?(d.in+'\u2013'+d.out):'\u2014';
+      if(d.in2&&d.out2) horario+=' / '+d.in2+'\u2013'+d.out2;
+      horas=fmtHoras(d.horas)+'h';
+    }else{
+      horario='<span class="colab-estlbl">'+(EST[d.est]||esc(d.est))+(d.det?': '+esc(d.det):'')+'</span>';
+      horas='\u2014';
+    }
+    t+='<tr><td>'+fechaCorta(d.fecha)+'</td><td>'+diaSemana(d.fecha)+'</td><td>'+esc(d.kiosko||'\u2014')+'</td><td>'+horario+(d.nota?'<br><em class="colab-nota">'+esc(d.nota)+'</em>':'')+'</td><td style="text-align:right">'+horas+'</td></tr>';
+  });
+  t+='</tbody></table>';
+  return t;
+}
+
+function colabToggle(idx){
+  const el=document.getElementById('colab-detail-'+idx); const c=document.getElementById('colab-caret-'+idx);
+  if(!el) return;
+  const abierto=el.style.display!=='none';
+  el.style.display=abierto?'none':'block';
+  if(c) c.textContent=abierto?'\u25b8':'\u25be';
+}
+
+function colabExportCSV(){
+  const arr=_colabArr();
+  if(!arr.length){ toast('No hay datos para exportar'); return; }
+  const desde=document.getElementById('colab-desde').value, hasta=document.getElementById('colab-hasta').value;
+  const NL=String.fromCharCode(10);
+  const q=function(v){ v=(v==null?'':String(v)); return '"'+v.replace(/"/g,'""')+'"'; };
+  const rows=[['Colaborador','Kiosko','Dias','Horas'].map(q).join(',')];
+  arr.forEach(function(o){
+    Object.keys(o.kioskos).sort().forEach(function(k){ const kk=o.kioskos[k]; rows.push([o.name,k||'',kk.dias,fmtHoras(kk.horas)].map(q).join(',')); });
+    rows.push([o.name,'TOTAL',o.dias,fmtHoras(o.horas)].map(q).join(','));
+  });
+  const csv=String.fromCharCode(65279)+rows.join(NL);
+  const blob=new Blob([csv],{type:'text/csv;charset=utf-8;'});
+  const url=URL.createObjectURL(blob);
+  const a=document.createElement('a');
+  a.href=url; a.download='horas-por-colaborador_'+desde+'_'+hasta+'.csv';
+  document.body.appendChild(a); a.click(); document.body.removeChild(a);
+  setTimeout(function(){URL.revokeObjectURL(url);},1000);
+  toast('CSV descargado \u2713');
 }
 
 function semanaCorta(iso){
