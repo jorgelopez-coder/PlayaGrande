@@ -3385,6 +3385,14 @@ function renderTeoricoTabla(){
   cont.innerHTML = html;
 }
 
+// Evitar que la rueda del mouse (scroll) cambie el valor de los campos numericos:
+// si un campo numerico esta enfocado y se hace scroll sobre el, pierde el foco y la
+// pagina se desplaza normalmente, dejando el campo solo para escribir.
+document.addEventListener('wheel', function(e){
+  var el = document.activeElement;
+  if (el && el.tagName === 'INPUT' && el.type === 'number' && el === e.target) el.blur();
+}, { passive: true });
+
 document.addEventListener('DOMContentLoaded', init);
 </script>
 </body>
