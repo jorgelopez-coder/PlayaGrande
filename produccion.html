@@ -250,7 +250,9 @@ input[type=number]::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
 .base-row .btn-x{border:1px solid var(--red-lt);background:transparent;color:var(--red);border-radius:7px;cursor:pointer;font-size:14px;padding:8px 10px;line-height:1}
 .base-row .btn-x:disabled{opacity:.3;cursor:not-allowed}
 .base-row select,.base-row input{width:100%}
-@media(max-width:640px){.base-row{grid-template-columns:1fr 1fr auto}}
+.base-head{margin-bottom:6px;color:var(--muted);font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.04em;align-items:end}
+.base-head span{padding:0 2px}
+@media(max-width:640px){.base-row{grid-template-columns:1fr 1fr auto}.base-head{display:none}}
 </style>
 
 <div class="tabs">
@@ -285,10 +287,8 @@ input[type=number]::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
         mezcla (ej. res + cerdo). El valor de todos se suma y se reparte entre las
         porciones destino. Cada producto trae su costo del Maestro (editable).
       </p>
-      <div class="field-row" style="margin-bottom:6px;color:var(--muted);font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.04em">
-        <div style="display:grid;grid-template-columns:1.6fr .9fr 1fr 1.2fr auto;gap:8px;width:100%">
-          <span>Producto base</span><span>Peso bruto</span><span>Costo/u</span><span>Valor (₡)</span><span></span>
-        </div>
+      <div class="base-row base-head">
+        <span>Producto base</span><span>Peso bruto</span><span>Costo/u</span><span>Valor (₡)</span><span></span>
       </div>
       <div id="pr-bases"></div>
       <button class="btn-sm" onclick="agregarBase()">+ Agregar producto base</button>
@@ -553,10 +553,12 @@ async function init() {
 // ── PRODUCTOS BASE (dinámicos / mezcla) ───────────────────────────
 function opcionesBase(sel) {
   return '<option value="" disabled' + (sel===''?' selected':'') + '>Elegí un producto…</option>' +
-    (CAT.base || []).map((p, i) => {
-      const etq = p.area ? p.area + (p.categoria ? ' · ' + p.categoria : '') : (p.categoria || '');
-      return `<option value="${i}"${String(i)===String(sel)?' selected':''}>${esc(p.nombre)}${etq ? ' — ' + esc(etq) : ''}</option>`;
-    }).join('');
+    (CAT.base || []).map((p, i) => ({ p, i }))
+      .sort((a, b) => (a.p.nombre || '').localeCompare(b.p.nombre || '', 'es', { sensitivity: 'base' }))
+      .map(({ p, i }) => {
+        const etq = p.area ? p.area + (p.categoria ? ' · ' + p.categoria : '') : (p.categoria || '');
+        return `<option value="${i}"${String(i)===String(sel)?' selected':''}>${esc(p.nombre)}${etq ? ' — ' + esc(etq) : ''}</option>`;
+      }).join('');
 }
 // índice de un base dentro de CAT.base, por ref (para repintar el select)
 function idxBaseDeRef(ref) {
