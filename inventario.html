@@ -2978,11 +2978,13 @@ function showToast(msg, type='success') {
 // REF_TOMA / REF_COMPRAS / cargarReferenciaToma() de la pestaña Toma actual.
 const VENTAS_CONSOLIDADO_ID = '1aboleK5L_rVwCA4cZKLZrpm85O2_r93SdOc60fyj9PE'; // "Square Consolidado - Kioskos"
 const RECETAS_SHEET_ID_TEO  = '1U9nITZdHgdOmoPpHfXHC_6Cfb8tjQXH36s6QJLVJ90w'; // "Recetas - Kioskos IA"
+const PRODUCCION_SHEET_ID   = '1Jgz7CImuwUb_OMqDn-QrVUYGT-ZIO0LAYVvU8TZsREs'; // "Produccion - Kioskos IA" (ledger de procesos de despiece)
 
 let TEO_PLATOS = [];              // {id,nombre,kioskos,presentaciones[]}
 let TEO_RECETAS = [];             // {id,tipo,nombre,platoId,rendimiento,ingredientes[]}
 let TEO_RECETA_POR_PLATO = {};    // platoId -> receta
 let TEO_SUBRECETA = {};           // id -> subreceta
+let TEO_PORCIONADO = {};          // id -> porcionado (producto de inventario: se descuenta como hoja, no se explota)
 let TEO_VENTA_INDEX = {};         // claveNorm(nombre de venta) -> {platoId, presCantidad, platoNombre}
 let TEO_PRODUCTOS_EN_RECETA = new Set(); // claveNorm(nombre) de productos usados por alguna receta
 let TEO_RECETAS_POR_PRODUCTO = {};        // claveNorm(nombre) -> [{nombre,tipo,cantidad,rendimiento,unidadRend}]
@@ -2994,6 +2996,7 @@ let TEO_SIN_RECETA = {};          // clave -> {nombre, unidades, total, tipo:'si
 let TEO_COBERTURA = { unidadesTotal:0, unidadesCubiertas:0, lineas:0, lineasCubiertas:0 };
 let TEO_KIOSKO_CALC = null;       // kiosko para el que está calculado CONSUMO_TEO/REF
 let TEO_DESDE = null;
+let PROD_MOV = {};                // claveNorm(item) -> cantidad neta (±) de procesos de Produccion del periodo/kiosko
 let TEO_CARGANDO = false;
 
 function teoColones(n){ n = Math.round(Number(n)||0); return '₡' + n.toLocaleString('es-CR'); }
@@ -3023,14 +3026,24 @@ async function teoCargarRecetas(){
 
     const platoNombrePorId = {};
     TEO_PLATOS.forEach(p => { platoNombrePorId[p.id] = p.nombre; });
-    TEO_RECETA_POR_PLATO = {}; TEO_SUBRECETA = {}; TEO_PRODUCTOS_EN_RECETA = new Set(); TEO_RECETAS_POR_PRODUCTO = {};
+    TEO_RECETA_POR_PLATO = {}; TEO_SUBRECETA = {}; TEO_PORCIONADO = {}; TEO_PRODUCTOS_EN_RECETA = new Set(); TEO_RECETAS_POR_PRODUCTO = {};
+    const _tipoPorId = {}, _nombrePorId = {};
+    TEO_RECETAS.forEach(r => { _tipoPorId[r.id] = r.tipo; _nombrePorId[r.id] = r.nombre; });
     TEO_RECETAS.forEach(r => {
       if (r.tipo==='receta' && r.platoId) TEO_RECETA_POR_PLATO[r.platoId] = r;
       if (r.tipo==='subreceta') TEO_SUBRECETA[r.id] = r;
-      const etiqueta = r.tipo==='subreceta' ? (r.nombre + ' (subreceta)') : (platoNombrePorId[r.platoId] || r.nombre || '(plato sin nombre)');
+      if (r.tipo==='porcionado') TEO_PORCIONADO[r.id] = r;
+      const etiqueta = r.tipo==='subreceta' ? (r.nombre + ' (subreceta)') : (r.tipo==='porcionado' ? (r.nombre + ' (porcionado)') : (platoNombrePorId[r.platoId] || r.nombre || '(plato sin nombre)'));
       (r.ingredientes||[]).forEach(ing => {
-        if (!ing || ing.tipoFuente === 'subreceta' || !ing.ref) return;
-        const k = claveNorm(ing.ref); if (!k) return;
+        if (!ing || !ing.ref) return;
+        let k;
+        if (ing.tipoFuente === 'subreceta'){
+          if (_tipoPorId[ing.ref] === 'porcionado') k = claveNorm(_nombrePorId[ing.ref]); // porcionado = producto de inventario (hoja)
+          else return;                                                                     // subreceta real: se explota aparte, no es producto
+        } else {
+          k = claveNorm(ing.ref);
+        }
+        if (!k) return;
         TEO_PRODUCTOS_EN_RECETA.add(k);
         (TEO_RECETAS_POR_PRODUCTO[k] = TEO_RECETAS_POR_PRODUCTO[k] || []).push({
           nombre: etiqueta, tipo: r.tipo, cantidad: Number(ing.cantidad)||0,
@@ -3102,6 +3115,15 @@ function teoExplotar(receta, unidadesRend, acc, visto, platoNombre){
     const cant = Number(ing.cantidad)||0; if (!cant) return;
     const consumo = (cant / receta.rendimiento) * unidadesRend;
     if (ing.tipoFuente === 'subreceta'){
+      const porc = TEO_PORCIONADO[ing.ref];
+      if (porc){
+        // Un porcionado es un producto de inventario (se produce en Produccion y
+        // se descuenta al venderse): se trata como ingrediente HOJA por su nombre,
+        // NO se explota en sus insumos. Ver el modulo de Produccion.
+        const kp = claveNorm(porc.nombre);
+        if (kp){ const op = acc[kp] = acc[kp] || { unidades:0, platos:{} }; op.unidades += consumo; if (platoNombre) op.platos[platoNombre] = (op.platos[platoNombre]||0) + consumo; }
+        return;
+      }
       const sub = TEO_SUBRECETA[ing.ref];
       if (sub && !visto.has(sub.id)){ const v2 = new Set(visto); v2.add(sub.id); teoExplotar(sub, consumo, acc, v2, platoNombre); }
     } else {
@@ -3152,6 +3174,21 @@ async function teoCargarVentasYConsumo(desde){
   });
 }
 
+// ── Movimientos de Produccion (despiece): -bruto consumido, +porciones ──
+// Lee el ledger Produccion_Movimientos del Sheet de Produccion, filtrado por
+// kiosko (Ubicacion) y por la misma ventana de periodo que compras/ventas.
+async function teoCargarProduccion(desde){
+  PROD_MOV = {};
+  let movs = [];
+  try { movs = await gvizLoad(PRODUCCION_SHEET_ID, 'Produccion_Movimientos'); } catch(e){ movs = []; }
+  movs.forEach(r => {
+    if (!mismoKiosko(r['Ubicacion'], kioskoActual)) return;
+    const f = isoFechaRef(r['Fecha']); if (desde && (!f || f < desde)) return;
+    const k = claveNorm(r['Item']); if (!k) return;
+    PROD_MOV[k] = (PROD_MOV[k]||0) + numRef(r['Cantidad']);  // Cantidad ya viene con signo
+  });
+}
+
 // ── Orquestador: recalcula todo (tiempo real) ──────────────────────
 async function renderTeorico(){
   const cont = document.getElementById('teo-contenido');
@@ -3168,6 +3205,7 @@ async function renderTeorico(){
     const desde = REF_META ? REF_META.fecha : teoFechaMenos(30);
     TEO_DESDE = desde;
     await teoCargarVentasYConsumo(desde);
+    await teoCargarProduccion(desde);
     TEO_KIOSKO_CALC = kioskoActual;
     renderTeoricoTabla();
   } catch(e){
@@ -3295,10 +3333,11 @@ function renderTeoricoTabla(){
     if (rc) compras = esPeso ? (rc.unidades * cMl) : rc.unidades;
     const consumoObj = CONSUMO_TEO[k];
     const consumo = consumoObj ? consumoObj.unidades : 0;
-    const teorico = (inicial||0) + compras - consumo;
-    const tieneMov = (inicial!=null && inicial!==0) || compras!==0 || consumo!==0;
+    const prodMov = PROD_MOV[k] || 0;   // ± procesos de Produccion (-bruto consumido, +porciones)
+    const teorico = (inicial||0) + compras + prodMov - consumo;
+    const tieneMov = (inicial!=null && inicial!==0) || compras!==0 || consumo!==0 || Math.abs(prodMov)>1e-9;
     if (soloMov && !tieneMov) return;
-    const row = { p, esPeso, cMl, inicial, compras, consumo, teorico,
+    const row = { p, esPeso, cMl, inicial, compras, consumo, prodMov, teorico,
                   unidad: esPeso ? 'ml' : (p.unidad||'u'),
                   enReceta: TEO_PRODUCTOS_EN_RECETA.has(k),
                   valConsumo: consumo * (p.costo||0),
@@ -3319,15 +3358,16 @@ function renderTeoricoTabla(){
     <th style="padding:7px 8px;text-align:left;">Unidad</th>
     <th style="padding:7px 8px;text-align:right;">Inicial (conteo)</th>
     <th style="padding:7px 8px;text-align:right;">+ Compras</th>
+    <th style="padding:7px 8px;text-align:right;">± Producción</th>
     <th style="padding:7px 8px;text-align:right;">− Consumo (ventas)</th>
     <th style="padding:7px 8px;text-align:right;">= Teórico actual</th>
     <th style="padding:7px 8px;text-align:right;">₡ consumo</th>
   </tr></thead><tbody>`;
 
   areasOrden.forEach(a => {
-    html += `<tr style="background:#eaf3f3;"><td colspan="7" style="padding:6px 8px;font-weight:700;color:var(--teal);">${escHtml(a)}</td></tr>`;
+    html += `<tr style="background:#eaf3f3;"><td colspan="8" style="padding:6px 8px;font-weight:700;color:var(--teal);">${escHtml(a)}</td></tr>`;
     Object.keys(grupos[a]).sort().forEach(c => {
-      html += `<tr style="background:#f5fafa;"><td colspan="7" style="padding:4px 8px 4px 16px;font-weight:600;color:var(--muted);">${escHtml(c)}</td></tr>`;
+      html += `<tr style="background:#f5fafa;"><td colspan="8" style="padding:4px 8px 4px 16px;font-weight:600;color:var(--muted);">${escHtml(c)}</td></tr>`;
       grupos[a][c].sort((x,y)=> x.p.nombre.localeCompare(y.p.nombre)).forEach(row => {
         totConsumoVal += row.valConsumo;
         const _ck = claveNorm(row.p.nombre);
@@ -3350,6 +3390,7 @@ function renderTeoricoTabla(){
           <td style="padding:5px 8px;color:var(--muted);">${escHtml(row.unidad)}</td>
           <td style="padding:5px 8px;text-align:right;">${inicialTxt}</td>
           <td style="padding:5px 8px;text-align:right;">${row.compras?fmtCant(row.compras):'<span style="color:var(--muted);">—</span>'}</td>
+          <td style="padding:5px 8px;text-align:right;">${row.prodMov?((row.prodMov>0?'+':'')+fmtCant(row.prodMov)):'<span style="color:var(--muted);">—</span>'}</td>
           <td style="padding:5px 8px;text-align:right;">${row.consumo?fmtCant(row.consumo):'<span style="color:var(--muted);">—</span>'}</td>
           <td style="padding:5px 8px;text-align:right;${teoColor}">${fmtCant(row.teorico)}</td>
           <td style="padding:5px 8px;text-align:right;color:var(--muted);">${row.valConsumo?teoColones(row.valConsumo):''}</td>
@@ -3375,13 +3416,13 @@ function renderTeoricoTabla(){
               <ul style="margin:0;padding-left:18px;font-size:13px;">${items}</ul>`;
           }
           html += `<tr id="${rid}" style="display:none;background:#fafdfd;">
-            <td colspan="7" style="padding:4px 8px 8px 44px;">${det}</td></tr>`;
+            <td colspan="8" style="padding:4px 8px 8px 44px;">${det}</td></tr>`;
         }
       });
     });
   });
   html += `</tbody><tfoot><tr style="border-top:2px solid var(--teal);font-weight:700;">
-    <td colspan="6" style="padding:8px;">Consumo teórico valorizado del período</td>
+    <td colspan="7" style="padding:8px;">Consumo teórico valorizado del período</td>
     <td style="padding:8px;text-align:right;">${teoColones(totConsumoVal)}</td>
   </tr></tfoot></table>`;
   cont.innerHTML = html;
