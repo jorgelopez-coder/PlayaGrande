@@ -87,7 +87,9 @@ input[type=text],input[type=number],input[type=date],select,textarea{
 }
 input:focus,select:focus,textarea:focus{border-color:var(--green);box-shadow:0 0 0 3px rgba(26,122,74,.08)}
 input::placeholder{color:var(--subtle)}
-input[type=number]{font-family:var(--font-m)}
+input[type=number]{font-family:var(--font-m);-moz-appearance:textfield;appearance:textfield}
+input[type=number]::-webkit-outer-spin-button,
+input[type=number]::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
 
 .btn-primary{background:var(--green);color:#fff;border:none;border-radius:9px;font-family:var(--font-d);font-size:14px;font-weight:700;padding:11px 22px;cursor:pointer;transition:opacity .15s;white-space:nowrap}
 .btn-primary:hover{opacity:.9}
@@ -1746,6 +1748,13 @@ document.getElementById('dep-fecha').value = hoyISO;
 if (EXTRACTOR_URL) document.getElementById('ia-box-extractor').style.display = 'block';
 renderCalculadora();
 renderEnvioDenoms();
+// Evitar que el scroll del mouse cambie el valor de los campos numéricos
+// (billetes/monedas): al hacer wheel sobre un number enfocado, se desenfoca
+// y el gesto pasa a ser scroll de página.
+document.addEventListener('wheel', function(e){
+  const el = e.target;
+  if (el && el.tagName === 'INPUT' && el.type === 'number' && el === document.activeElement) el.blur();
+}, { passive: true });
 cargarKioskos().then(cargarDatos);
 </script>
 </body>
