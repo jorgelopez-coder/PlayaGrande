@@ -288,6 +288,31 @@ tr:last-child td{border-bottom:none}
   </div>
   <div id="wa-buttons-resumen" style="margin-top:10px"></div>
 
+  <!-- ── FLUJO DE ENVÍO A DEPÓSITO: Paso 2 contar · Paso 3 validar · Paso 4 enviar ── -->
+  <div class="card" id="envio-flujo" style="display:none;margin-top:16px">
+    <p class="card-title">Paso 2 · Contar billetes que se van a depositar</p>
+    <p style="font-size:12px;color:var(--muted);margin-bottom:1rem">Anotá cuántos billetes y monedas de cada denominación vas a enviar al depósito (colones y dólares). El total se calcula solo.</p>
+    <div class="denom-detalle-grid">
+      <div><div class="denom-section-label">Billetes ₡</div><table><tbody id="env-crc-bill-body"></tbody></table></div>
+      <div><div class="denom-section-label">Monedas ₡</div><table><tbody id="env-crc-mon-body"></tbody></table></div>
+      <div><div class="denom-section-label">Billetes $</div><table><tbody id="env-usd-bill-body"></tbody></table></div>
+    </div>
+    <div class="cuadre-card" style="margin-top:.5rem">
+      <div class="cuadre-row"><label>Total contado para enviar (₡)</label><span class="val" id="env-total-crc">₡0</span></div>
+      <div class="cuadre-row"><label>Total contado para enviar ($)</label><span class="val" id="env-total-usd">$0.00</span></div>
+    </div>
+
+    <p class="card-title" style="margin-top:1.75rem">Paso 3 · Validar contra los cierres</p>
+    <div class="field" style="max-width:280px">
+      <label>Tipo de cambio del día (₡ por $)</label>
+      <input type="number" min="0" step="0.01" id="env-tc" value="500" oninput="actualizarValidacionEnvio()" onfocus="this.select()">
+    </div>
+    <div id="env-validacion"></div>
+
+    <p class="card-title" style="margin-top:1.75rem">Paso 4 · Enviar el reporte por WhatsApp</p>
+    <div id="wa-buttons-envio"></div>
+  </div>
+
   <div class="card" id="card-enviados-resumen" style="display:none;margin-top:16px">
     <p class="card-title">Enviados a depósito — pendientes de asignar</p>
     <p style="font-size:12px;color:var(--muted);margin-bottom:1rem">Ya se mandaron por WhatsApp con su código interno y no aparecen en la tabla de arriba. Siguen sumando en "Efectivo sin depósito asignado" hasta que se les asigne un depósito con referencia bancaria en "Asignar depósito".</p>
@@ -915,9 +940,174 @@ ${fechasFmt || '—'}
 function actualizarBotonWAResumen() {
   const cont = document.getElementById('wa-buttons-resumen');
   if (!cont) return;
-  if (!seleccion.resumen.size) { cont.innerHTML = ''; return; }
-  cont.innerHTML = `<button type="button" class="btn-wa" id="btn-wa-resumen">${WA_SVG} Enviar resumen por WhatsApp</button>`;
-  document.getElementById('btn-wa-resumen').addEventListener('click', enviarResumenWhatsAppPendiente);
+  const flujo = document.getElementById('envio-flujo');
+  if (!seleccion.resumen.size) {
+    cont.innerHTML = '';
+    if (flujo) flujo.style.display = 'none';
+    return;
+  }
+  cont.innerHTML = `<button type="button" class="btn-primary" id="btn-continuar-envio" style="width:100%">Continuar: contar billetes y validar →</button>`;
+  document.getElementById('btn-continuar-envio').addEventListener('click', abrirFlujoEnvio);
+  // Si el flujo ya está abierto y cambian las fechas, mantener la validación al día.
+  if (flujo && flujo.style.display !== 'none') actualizarValidacionEnvio();
+}
+
+// ── FLUJO DE ENVÍO: PASO 2 (CONTAR) · PASO 3 (VALIDAR) · PASO 4 (ENVIAR) ──
+// El usuario, tras seleccionar las fechas (Paso 1), anota manualmente las
+// denominaciones de billetes/monedas (₡ y $) que va a mandar al depósito
+// (Paso 2); el sistema compara ese conteo contra lo reportado en los cierres
+// seleccionados, convirtiendo todo a una sola moneda (colones) con el tipo de
+// cambio del día (Paso 3); y recién ahí se habilita el envío por WhatsApp
+// (Paso 4), cuyo mensaje incluye el desglose contado y el resultado de la
+// validación. Las denominaciones NO se guardan en el backend (la hoja
+// EnviosDeposito no tiene columnas para ellas) — solo viajan en el mensaje de
+// WhatsApp; el registro del envío sigue guardando el monto reportado, igual
+// que antes, así que no hace falta tocar ni republicar el Apps Script.
+let envFlujoRenderizado = false;
+
+function filaEnvDenom(id, label) {
+  return `<tr>
+    <td>${label}</td>
+    <td style="text-align:right"><input type="number" min="0" step="1" inputmode="numeric" value="0" id="${id}" style="text-align:right;width:84px" oninput="actualizarContadoEnvio()" onfocus="this.select()"></td>
+    <td class="num" id="${id}-sub">₡0</td>
+  </tr>`;
+}
+
+function renderEnvioDenoms() {
+  const b1 = document.getElementById('env-crc-bill-body');
+  const b2 = document.getElementById('env-crc-mon-body');
+  const b3 = document.getElementById('env-usd-bill-body');
+  if (!b1 || !b2 || !b3) return;
+  b1.innerHTML = DENOMS_BILLETES_CRC.map((v,i) => filaEnvDenom('env-crc-b'+i, fmtCRC(v))).join('');
+  b2.innerHTML = DENOMS_MONEDAS_CRC.map((v,i) => filaEnvDenom('env-crc-m'+i, fmtCRC(v))).join('');
+  b3.innerHTML = DENOMS_BILLETES_USD.map((v,i) => filaEnvDenom('env-usd-b'+i, '$'+v)).join('');
+  envFlujoRenderizado = true;
+}
+
+// Lee los inputs de denominación del flujo y devuelve totales + detalle por denominación.
+function envContado() {
+  const billCrc = DENOMS_BILLETES_CRC.map((v,i) => (+((document.getElementById('env-crc-b'+i)||{}).value) || 0));
+  const monCrc  = DENOMS_MONEDAS_CRC.map((v,i) => (+((document.getElementById('env-crc-m'+i)||{}).value) || 0));
+  const billUsd = DENOMS_BILLETES_USD.map((v,i) => (+((document.getElementById('env-usd-b'+i)||{}).value) || 0));
+  let crc = 0, usd = 0;
+  DENOMS_BILLETES_CRC.forEach((v,i) => crc += v * billCrc[i]);
+  DENOMS_MONEDAS_CRC.forEach((v,i)  => crc += v * monCrc[i]);
+  DENOMS_BILLETES_USD.forEach((v,i) => usd += v * billUsd[i]);
+  return { crc, usd, billCrc, monCrc, billUsd };
+}
+
+function actualizarContadoEnvio() {
+  const c = envContado();
+  DENOMS_BILLETES_CRC.forEach((v,i) => { const el=document.getElementById('env-crc-b'+i+'-sub'); if(el) el.textContent = fmtCRC(v*c.billCrc[i]); });
+  DENOMS_MONEDAS_CRC.forEach((v,i)  => { const el=document.getElementById('env-crc-m'+i+'-sub'); if(el) el.textContent = fmtCRC(v*c.monCrc[i]); });
+  DENOMS_BILLETES_USD.forEach((v,i) => { const el=document.getElementById('env-usd-b'+i+'-sub'); if(el) el.textContent = fmtUSD(v*c.billUsd[i]); });
+  const tc = document.getElementById('env-total-crc'); if (tc) tc.textContent = fmtCRC(c.crc);
+  const tu = document.getElementById('env-total-usd'); if (tu) tu.textContent = fmtUSD(c.usd);
+  actualizarValidacionEnvio();
+}
+
+function actualizarValidacionEnvio() {
+  const cont = document.getElementById('env-validacion');
+  if (!cont) return;
+  const rep = totalesSeleccion('resumen');
+  const c   = envContado();
+  const tc  = parseFloat((document.getElementById('env-tc')||{}).value) || 0;
+
+  const repTotal   = rep.crc + rep.usd * tc;
+  const countTotal = c.crc   + c.usd   * tc;
+  const dif = countTotal - repTotal;
+  const cuadra = Math.abs(dif) < 1;
+  const difCrc = c.crc - rep.crc;
+  const difUsd = c.usd - rep.usd;
+
+  cont.innerHTML = `<div class="cuadre-card">
+    <div class="cuadre-row"><label>Reportado en cierres</label><span class="val">${fmtCRC(rep.crc)} · ${fmtUSD(rep.usd)}</span></div>
+    <div class="cuadre-row"><label>Contado para enviar</label><span class="val">${fmtCRC(c.crc)} · ${fmtUSD(c.usd)}</span></div>
+    <div class="cuadre-row"><label>Diferencia por moneda</label><span class="val ${difCrc===0&&difUsd===0?'diff-ok':'diff-warn'}">${(difCrc>=0?'+':'')+fmtCRC(difCrc)} · ${(difUsd>=0?'+':'')+fmtUSD(difUsd)}</span></div>
+    <div class="cuadre-row" style="margin-top:6px"><label>Reportado · todo en ₡ (TC ${fmtCRC(tc)})</label><span class="val">${fmtCRC(repTotal)}</span></div>
+    <div class="cuadre-row"><label>Contado · todo en ₡</label><span class="val">${fmtCRC(countTotal)}</span></div>
+    <div class="cuadre-total"><span>${cuadra?'✅ Cuadra':'⚠️ Diferencia'}</span><span class="val ${cuadra?'diff-ok':'diff-warn'}">${(dif>=0?'+':'')+fmtCRC(dif)}</span></div>
+  </div>`;
+
+  actualizarBotonWAEnvio(cuadra);
+}
+
+function abrirFlujoEnvio() {
+  if (!seleccion.resumen.size) return;
+  const flujo = document.getElementById('envio-flujo');
+  if (!flujo) return;
+  if (!envFlujoRenderizado) renderEnvioDenoms();
+  flujo.style.display = '';
+  actualizarContadoEnvio();
+  flujo.scrollIntoView({ behavior:'smooth', block:'start' });
+}
+
+function actualizarBotonWAEnvio(cuadra) {
+  const cont = document.getElementById('wa-buttons-envio');
+  if (!cont) return;
+  cont.innerHTML = `<button type="button" class="btn-wa" id="btn-wa-envio">${WA_SVG} Enviar reporte por WhatsApp</button>`
+    + (cuadra ? '' : `<p style="font-size:11.5px;color:var(--red);margin-top:8px;text-align:center">Los montos no cuadran — podés enviar igual, se pedirá confirmación.</p>`);
+  document.getElementById('btn-wa-envio').addEventListener('click', enviarEnvioWhatsApp);
+}
+
+function buildWAMessageEnvio(codigo, fechas, rep, c, tc) {
+  const fechasFmt = fechas.map(f => '   • ' + fechaLbl(f)).join('\n');
+  const lineasCrc = [];
+  DENOMS_BILLETES_CRC.forEach((v,i) => { if (c.billCrc[i]>0) lineasCrc.push('   ' + fmtCRC(v) + ' × ' + c.billCrc[i]); });
+  DENOMS_MONEDAS_CRC.forEach((v,i)  => { if (c.monCrc[i]>0)  lineasCrc.push('   ' + fmtCRC(v) + ' × ' + c.monCrc[i]); });
+  const lineasUsd = [];
+  DENOMS_BILLETES_USD.forEach((v,i) => { if (c.billUsd[i]>0) lineasUsd.push('   $' + v + ' × ' + c.billUsd[i]); });
+
+  const repTotal   = rep.crc + rep.usd * tc;
+  const countTotal = c.crc   + c.usd   * tc;
+  const dif = countTotal - repTotal;
+  const cuadra = Math.abs(dif) < 1;
+
+  return `💰 *Depósito — efectivo a enviar*
+🏖️ Kiosko: ${kioskoActual || '—'}
+🔖 Código interno: ${codigo}
+
+📆 *Fechas incluidas (${fechas.length}):*
+${fechasFmt || '—'}
+
+🧾 *Reportado en cierres:* ${fmtCRC(rep.crc)} · ${fmtUSD(rep.usd)}
+
+💵 *Contado para enviar — ₡:*
+${lineasCrc.join('\n') || '   —'}
+   Total ₡: ${fmtCRC(c.crc)}
+💵 *Contado para enviar — $:*
+${lineasUsd.join('\n') || '   —'}
+   Total $: ${fmtUSD(c.usd)}
+
+🔁 *Validación (TC ${fmtCRC(tc)}/$):*
+   Reportado: ${fmtCRC(repTotal)}
+   Contado:   ${fmtCRC(countTotal)}
+   ${cuadra ? '✅ Cuadra' : '⚠️ Diferencia: ' + (dif>=0?'+':'') + fmtCRC(dif)}`;
+}
+
+function enviarEnvioWhatsApp() {
+  const fechas = Array.from(seleccion.resumen).sort();
+  if (!fechas.length) return;
+  const rep = totalesSeleccion('resumen');
+  const c   = envContado();
+  const tc  = parseFloat((document.getElementById('env-tc')||{}).value) || 0;
+  const repTotal = rep.crc + rep.usd * tc;
+  const countTotal = c.crc + c.usd * tc;
+  const cuadra = Math.abs(countTotal - repTotal) < 1;
+
+  if (!cuadra && !confirm('Los montos no cuadran (diferencia ' + fmtCRC(countTotal - repTotal) + ' convertido a colones). ¿Enviar el reporte de todas formas?')) return;
+
+  const codigo = generarCodigoInterno(kioskoActual);
+  const msg = buildWAMessageEnvio(codigo, fechas, rep, c, tc);
+  const numero = WA_NUMERO_DEFAULT || '';
+  const waUrl = numero ? `https://wa.me/${numero}?text=` : `https://api.whatsapp.com/send?text=`;
+  window.open(waUrl + encodeURIComponent(msg), '_blank');
+
+  // Limpiar el conteo para el próximo envío (conserva el tipo de cambio).
+  document.querySelectorAll('#envio-flujo input[type=number]').forEach(inp => { if (inp.id !== 'env-tc') inp.value = 0; });
+  actualizarContadoEnvio();
+
+  registrarEnvioDeposito(codigo, fechas, rep);
 }
 
 // Abreviatura del kiosko para el código interno (ej. "Playa Grande" → "PG",
@@ -1555,6 +1745,7 @@ document.getElementById('input-foto-comprobante').addEventListener('change', e =
 document.getElementById('dep-fecha').value = hoyISO;
 if (EXTRACTOR_URL) document.getElementById('ia-box-extractor').style.display = 'block';
 renderCalculadora();
+renderEnvioDenoms();
 cargarKioskos().then(cargarDatos);
 </script>
 </body>
