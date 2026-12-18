@@ -847,6 +847,41 @@ const APPS_SCRIPT_AP = 'https://script.google.com/macros/s/AKfycbzCt4erKTU-_tQq4
 // mermas.html, recetas.html e inventario.html — para traer la lista real de
 // kioskos en vez de tenerla hardcodeada.
 const APPS_SCRIPT_RRHH = 'https://script.google.com/macros/s/AKfycby_qocfx6f1d0qDgz6KS1B9DpACtVXtvGtWFSIPJzx1jkPdcNn144kGGBa0ndSsCWBzzg/exec';
+
+// Web App del módulo de Producción (produccion.html) — para costear los
+// productos estándar de producción interna (porcionados) con el costo/porción
+// del proceso de porcionamiento MÁS RECIENTE, en vez de facturas/proveedores.
+const PRODUCCION_URL = 'https://script.google.com/macros/s/AKfycbwP3O02-3_EF2JoxVD47ip7dUs4oHGPBazpAVv1BkBtivmxdrE3xIrl9Qp_8lzRvjxq/exec';
+const PE_CAT_PRODUCCION = 'Producción interna';
+let COSTO_PORCION_PE = {};  // { [productoEstandarID]: {costo, unidad, procesoID, fecha, kiosko} }
+async function cargarCostosPorcionamiento() {
+  try {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 20000);
+    const resp = await fetch(PRODUCCION_URL + '?' + new URLSearchParams({ accion: 'procesos' }), { signal: ctrl.signal });
+    clearTimeout(t);
+    const data = await resp.json();
+    const procesos = (data && data.ok && Array.isArray(data.procesos)) ? data.procesos : [];
+    // Vienen ordenados por fechaHora DESC: el primer proceso (no anulado) que
+    // toca cada producto estándar es el MÁS RECIENTE -> "último proceso".
+    const mapa = {};
+    procesos.forEach(pr => {
+      if (String(pr.estado || '') === 'Anulado') return;
+      (pr.destinos || []).forEach(d => {
+        const id = String(d.productoEstandarID || '').trim();
+        if (!id || mapa[id]) return;
+        mapa[id] = {
+          costo: Number(d.valorPorcion) || 0,
+          unidad: d.unidadPorcion || '',
+          procesoID: pr.procesoID || '',
+          fecha: pr.fechaHora || pr.fecha || '',
+          kiosko: pr.kiosko || ''
+        };
+      });
+    });
+    COSTO_PORCION_PE = mapa;
+  } catch (e) { COSTO_PORCION_PE = {}; }
+}
 function kioskosPermitidos(lista) {
   if (!PORTAL_SESION || !PORTAL_SESION.kioskos || PORTAL_SESION.kioskos === 'todos') return lista;
   return (lista || []).filter(function(k){var _n=function(s){return String(s||'').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\s+/g,' ');};var _k=_n(k);return PORTAL_SESION.kioskos.some(function(p){return _n(p)===_k;});});
@@ -1577,14 +1612,20 @@ function renderProductosEstandar() {
     const items = itemsAsociados(p.id);
     const costeados = items.map(it => ({ it, costo: _peCostoComparable(it) }));
     const validos = costeados.filter(x => x.costo > 0);
-    const mejor = validos.length ? Math.min.apply(null, validos.map(x => x.costo)) : null;
+    // Producción interna (porcionados): el costo/u. sale del proceso de
+    // porcionamiento MÁS RECIENTE, NO de facturas/proveedores.
+    const prodCosto = COSTO_PORCION_PE[p.id];
+    const esProduccion = !!prodCosto || p.categoria === PE_CAT_PRODUCCION;
+    const mejor = esProduccion
+      ? (prodCosto ? prodCosto.costo : null)
+      : (validos.length ? Math.min.apply(null, validos.map(x => x.costo)) : null);
     const tieneDetalle = !!(p.notas || p.rendimiento || p.pesoEmpaque || p.imagenUrl);
     const tieneProv = items.length > 0;
-    const expandible = tieneProv || tieneDetalle;
+    const expandible = esProduccion || tieneProv || tieneDetalle;
     const abierto = PE_CAT_EXP.has(p.id);
     html += `<tr style="cursor:pointer${p.activo === 'No' ? ';opacity:.55' : ''}" onclick="togglePeCatExp('${escapeAttr(p.id)}')">
       <td>${expandible ? (abierto ? '▾' : '▸') : ''}</td>
-      <td><b>${escHtml(p.nombre)}</b>${p.imagenUrl ? ' <span title="Tiene imagen" style="color:var(--muted)">🖼️</span>' : ''}${p.notas ? ' <span title="'+escapeAttr(p.notas)+'" style="color:var(--muted)">📝</span>' : ''}</td>
+      <td><b>${escHtml(p.nombre)}</b>${esProduccion ? ' <span title="Costo definido por el proceso de producción (porcionado)" style="color:var(--muted)">⚙️</span>' : ''}${p.imagenUrl ? ' <span title="Tiene imagen" style="color:var(--muted)">🖼️</span>' : ''}${p.notas ? ' <span title="'+escapeAttr(p.notas)+'" style="color:var(--muted)">📝</span>' : ''}</td>
       <td>${escHtml(p.unidadEstandar)}</td>
       <td>${escHtml(p.presentacionCompra || '—')}</td>
       <td>${mejor != null ? ('<b style="color:var(--green)">'+_money(mejor)+'</b>') : '<span style="color:var(--muted)">—</span>'}</td>
@@ -1600,7 +1641,16 @@ function renderProductosEstandar() {
       if (p.imagenUrl) {
         exp += `<div style="margin:0 0 8px"><img src="${escapeAttr(p.imagenUrl)}" alt="${escapeAttr(p.nombre)}" loading="lazy" style="max-width:150px;max-height:150px;border-radius:8px;border:1px solid var(--border);display:block"/></div>`;
       }
-      if (tieneProv) {
+      if (esProduccion) {
+        if (prodCosto) {
+          const fch = String(prodCosto.fecha || '').slice(0, 16).replace('T', ' ');
+          exp += `<div style="font-size:12px;color:var(--muted);line-height:1.8">⚙️ <b>Costo desde producción</b> — último proceso de porcionamiento<br>
+            <b style="color:var(--green)">${_money(prodCosto.costo)}</b> / ${escHtml(prodCosto.unidad || p.unidadEstandar)}
+            &nbsp;·&nbsp; Proceso <b>${escHtml(prodCosto.procesoID)}</b>${fch ? ' · ' + escHtml(fch) : ''}${prodCosto.kiosko ? ' · ' + escHtml(prodCosto.kiosko) : ''}</div>`;
+        } else {
+          exp += '<div style="font-size:12px;color:var(--amber);margin-bottom:4px">Producto de producción interna — todavía sin procesos de porcionamiento registrados (el costo aparecerá al registrar un proceso en Producción).</div>';
+        }
+      } else if (tieneProv) {
         const filasProv = items.map(it => {
           const pc = it.costoSugerido || it.precioSinIva || 0;
           const sym = it.monedaSugerida === 'USD' ? 'US$' : '₡';
@@ -3381,6 +3431,7 @@ function aplicarDeepLinkPe() {
 cargarMaestro();
 cargarKioskosDisponibles();
 cargarConfiguracion();
+cargarCostosPorcionamiento().then(function(){ if (typeof renderProductosEstandar === 'function') renderProductosEstandar(); });
 // Deep-link desde la ficha de Menú y Recetas: ?peasoc=<nombre> abre la pestaña
 // "3 · Estándar y sus facturas" filtrada a ese producto y, si hay match exacto
 // por nombre, lo despliega para ver/actualizar sus proveedores y precio.
