@@ -309,6 +309,18 @@ tr:last-child td{border-bottom:none}
       <label>Tipo de cambio del día (₡ por $)</label>
       <input type="number" min="0" step="0.01" id="env-tc" value="500" oninput="actualizarValidacionEnvio()" onfocus="this.select()">
     </div>
+    <div class="field">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:.4rem">
+        <label style="margin:0">Ingresos / egresos manuales</label>
+        <button type="button" class="btn-mini" onclick="agregarAjusteEnvio()">+ Agregar ajuste</button>
+      </div>
+      <p style="font-size:11px;color:var(--muted);margin-bottom:.5rem">Sumá efectivo que entra (ingreso) o restá lo que sale (egreso) y no está en los cierres. Ajusta el monto esperado del depósito.</p>
+      <div id="env-ajustes"></div>
+    </div>
+    <div class="field">
+      <label>Comentarios</label>
+      <textarea id="env-comentarios" rows="2" placeholder="Nota opcional sobre este depósito…" oninput="actualizarValidacionEnvio()"></textarea>
+    </div>
     <div id="env-validacion"></div>
 
     <p class="card-title" style="margin-top:1.75rem">Paso 4 · Enviar el reporte por WhatsApp</p>
@@ -1008,25 +1020,78 @@ function actualizarContadoEnvio() {
   actualizarValidacionEnvio();
 }
 
+let envAjusteSeq = 0;
+
+// Ajustes manuales en el Paso 3: ingresos (+) o egresos (−) que no vienen de
+// los cierres. Se leen del DOM en cada validación (sin estado aparte) y ajustan
+// el MONTO ESPERADO (reportado + ingresos − egresos) contra el cual se compara
+// lo contado para enviar.
+function agregarAjusteEnvio() {
+  const cont = document.getElementById('env-ajustes');
+  if (!cont) return;
+  const n = ++envAjusteSeq;
+  const row = document.createElement('div');
+  row.className = 'ajuste-row';
+  row.id = 'env-aj-' + n;
+  row.style.cssText = 'display:flex;gap:6px;align-items:center;margin-bottom:6px;flex-wrap:wrap';
+  row.innerHTML = `
+    <select id="env-aj-${n}-tipo" onchange="actualizarValidacionEnvio()" style="width:auto;flex:0 0 auto"><option value="ingreso">Ingreso (+)</option><option value="egreso">Egreso (−)</option></select>
+    <input type="number" min="0" step="0.01" id="env-aj-${n}-monto" placeholder="Monto" oninput="actualizarValidacionEnvio()" onfocus="this.select()" style="width:120px">
+    <select id="env-aj-${n}-moneda" onchange="actualizarValidacionEnvio()" style="width:auto;flex:0 0 auto"><option value="crc">₡</option><option value="usd">$</option></select>
+    <input type="text" id="env-aj-${n}-concepto" placeholder="Concepto" oninput="actualizarValidacionEnvio()" style="flex:1 1 140px;min-width:120px">
+    <button type="button" class="btn-mini" onclick="quitarAjusteEnvio(${n})" title="Quitar" style="flex:0 0 auto">✕</button>`;
+  cont.appendChild(row);
+  actualizarValidacionEnvio();
+}
+
+function quitarAjusteEnvio(n) {
+  const row = document.getElementById('env-aj-' + n);
+  if (row) row.remove();
+  actualizarValidacionEnvio();
+}
+
+function envAjustesLeer() {
+  const items = []; let ingCrc=0, ingUsd=0, egrCrc=0, egrUsd=0;
+  document.querySelectorAll('#env-ajustes .ajuste-row').forEach(row => {
+    const id = row.id.replace('env-aj-','');
+    const tipo = (document.getElementById('env-aj-'+id+'-tipo')||{}).value || 'ingreso';
+    const monto = +((document.getElementById('env-aj-'+id+'-monto')||{}).value) || 0;
+    const moneda = (document.getElementById('env-aj-'+id+'-moneda')||{}).value || 'crc';
+    const concepto = (((document.getElementById('env-aj-'+id+'-concepto')||{}).value)||'').trim();
+    if (!monto) return;
+    if (tipo === 'egreso') { if (moneda==='usd') egrUsd += monto; else egrCrc += monto; }
+    else                   { if (moneda==='usd') ingUsd += monto; else ingCrc += monto; }
+    items.push({ tipo, monto, moneda, concepto });
+  });
+  return { items, ingCrc, ingUsd, egrCrc, egrUsd, netCrc: ingCrc-egrCrc, netUsd: ingUsd-egrUsd };
+}
+
 function actualizarValidacionEnvio() {
   const cont = document.getElementById('env-validacion');
   if (!cont) return;
   const rep = totalesSeleccion('resumen');
   const c   = envContado();
+  const aj  = envAjustesLeer();
   const tc  = parseFloat((document.getElementById('env-tc')||{}).value) || 0;
 
-  const repTotal   = rep.crc + rep.usd * tc;
-  const countTotal = c.crc   + c.usd   * tc;
-  const dif = countTotal - repTotal;
+  // Esperado = reportado en cierres + ingresos − egresos manuales
+  const espCrc = rep.crc + aj.netCrc;
+  const espUsd = rep.usd + aj.netUsd;
+  const espTotal   = espCrc + espUsd * tc;
+  const countTotal = c.crc  + c.usd  * tc;
+  const dif = countTotal - espTotal;
   const cuadra = Math.abs(dif) < 1;
-  const difCrc = c.crc - rep.crc;
-  const difUsd = c.usd - rep.usd;
+  const difCrc = c.crc - espCrc;
+  const difUsd = c.usd - espUsd;
+  const hayAj = aj.items.length > 0;
 
   cont.innerHTML = `<div class="cuadre-card">
     <div class="cuadre-row"><label>Reportado en cierres</label><span class="val">${fmtCRC(rep.crc)} · ${fmtUSD(rep.usd)}</span></div>
+    ${hayAj ? `<div class="cuadre-row"><label>Ajustes manuales (neto)</label><span class="val">${(aj.netCrc>=0?'+':'')+fmtCRC(aj.netCrc)} · ${(aj.netUsd>=0?'+':'')+fmtUSD(aj.netUsd)}</span></div>
+    <div class="cuadre-row"><label>Esperado (reportado + ajustes)</label><span class="val">${fmtCRC(espCrc)} · ${fmtUSD(espUsd)}</span></div>` : ''}
     <div class="cuadre-row"><label>Contado para enviar</label><span class="val">${fmtCRC(c.crc)} · ${fmtUSD(c.usd)}</span></div>
     <div class="cuadre-row"><label>Diferencia por moneda</label><span class="val ${difCrc===0&&difUsd===0?'diff-ok':'diff-warn'}">${(difCrc>=0?'+':'')+fmtCRC(difCrc)} · ${(difUsd>=0?'+':'')+fmtUSD(difUsd)}</span></div>
-    <div class="cuadre-row" style="margin-top:6px"><label>Reportado · todo en ₡ (TC ${fmtCRC(tc)})</label><span class="val">${fmtCRC(repTotal)}</span></div>
+    <div class="cuadre-row" style="margin-top:6px"><label>Esperado · todo en ₡ (TC ${fmtCRC(tc)})</label><span class="val">${fmtCRC(espTotal)}</span></div>
     <div class="cuadre-row"><label>Contado · todo en ₡</label><span class="val">${fmtCRC(countTotal)}</span></div>
     <div class="cuadre-total"><span>${cuadra?'✅ Cuadra':'⚠️ Diferencia'}</span><span class="val ${cuadra?'diff-ok':'diff-warn'}">${(dif>=0?'+':'')+fmtCRC(dif)}</span></div>
   </div>`;
@@ -1052,7 +1117,7 @@ function actualizarBotonWAEnvio(cuadra) {
   document.getElementById('btn-wa-envio').addEventListener('click', enviarEnvioWhatsApp);
 }
 
-function buildWAMessageEnvio(codigo, fechas, rep, c, tc) {
+function buildWAMessageEnvio(codigo, fechas, rep, c, tc, aj, comentarios) {
   const fechasFmt = fechas.map(f => '   • ' + fechaLbl(f)).join('\n');
   const lineasCrc = [];
   DENOMS_BILLETES_CRC.forEach((v,i) => { if (c.billCrc[i]>0) lineasCrc.push('   ' + fmtCRC(v) + ' × ' + c.billCrc[i]); });
@@ -1060,10 +1125,23 @@ function buildWAMessageEnvio(codigo, fechas, rep, c, tc) {
   const lineasUsd = [];
   DENOMS_BILLETES_USD.forEach((v,i) => { if (c.billUsd[i]>0) lineasUsd.push('   $' + v + ' × ' + c.billUsd[i]); });
 
-  const repTotal   = rep.crc + rep.usd * tc;
-  const countTotal = c.crc   + c.usd   * tc;
-  const dif = countTotal - repTotal;
+  const espCrc = rep.crc + aj.netCrc;
+  const espUsd = rep.usd + aj.netUsd;
+  const espTotal   = espCrc + espUsd * tc;
+  const countTotal = c.crc  + c.usd  * tc;
+  const dif = countTotal - espTotal;
   const cuadra = Math.abs(dif) < 1;
+
+  const ajFmt = aj.items.map(it => {
+    const signo = it.tipo === 'egreso' ? '−' : '+';
+    const montoFmt = it.moneda === 'usd' ? fmtUSD(it.monto) : fmtCRC(it.monto);
+    return '   ' + signo + montoFmt + (it.concepto ? ' · ' + it.concepto : '');
+  }).join('\n');
+
+  const bloqueAjustes = aj.items.length
+    ? `\n🔧 *Ajustes manuales:*\n${ajFmt}\n🧮 *Esperado (reportado + ajustes):* ${fmtCRC(espCrc)} · ${fmtUSD(espUsd)}\n`
+    : '';
+  const bloqueComentarios = comentarios ? `\n📝 *Comentarios:* ${comentarios}\n` : '';
 
   return `💰 *Depósito — efectivo a enviar*
 🏖️ Kiosko: ${kioskoActual || '—'}
@@ -1080,10 +1158,10 @@ ${lineasCrc.join('\n') || '   —'}
 💵 *Contado para enviar — $:*
 ${lineasUsd.join('\n') || '   —'}
    Total $: ${fmtUSD(c.usd)}
-
+${bloqueAjustes}${bloqueComentarios}
 🔁 *Validación (TC ${fmtCRC(tc)}/$):*
-   Reportado: ${fmtCRC(repTotal)}
-   Contado:   ${fmtCRC(countTotal)}
+   Esperado: ${fmtCRC(espTotal)}
+   Contado:  ${fmtCRC(countTotal)}
    ${cuadra ? '✅ Cuadra' : '⚠️ Diferencia: ' + (dif>=0?'+':'') + fmtCRC(dif)}`;
 }
 
@@ -1092,21 +1170,25 @@ function enviarEnvioWhatsApp() {
   if (!fechas.length) return;
   const rep = totalesSeleccion('resumen');
   const c   = envContado();
+  const aj  = envAjustesLeer();
+  const comentarios = (((document.getElementById('env-comentarios')||{}).value)||'').trim();
   const tc  = parseFloat((document.getElementById('env-tc')||{}).value) || 0;
-  const repTotal = rep.crc + rep.usd * tc;
+  const espTotal = (rep.crc + aj.netCrc) + (rep.usd + aj.netUsd) * tc;
   const countTotal = c.crc + c.usd * tc;
-  const cuadra = Math.abs(countTotal - repTotal) < 1;
+  const cuadra = Math.abs(countTotal - espTotal) < 1;
 
-  if (!cuadra && !confirm('Los montos no cuadran (diferencia ' + fmtCRC(countTotal - repTotal) + ' convertido a colones). ¿Enviar el reporte de todas formas?')) return;
+  if (!cuadra && !confirm('Los montos no cuadran (diferencia ' + fmtCRC(countTotal - espTotal) + ' convertido a colones). ¿Enviar el reporte de todas formas?')) return;
 
   const codigo = generarCodigoInterno(kioskoActual);
-  const msg = buildWAMessageEnvio(codigo, fechas, rep, c, tc);
+  const msg = buildWAMessageEnvio(codigo, fechas, rep, c, tc, aj, comentarios);
   const numero = WA_NUMERO_DEFAULT || '';
   const waUrl = numero ? `https://wa.me/${numero}?text=` : `https://api.whatsapp.com/send?text=`;
   window.open(waUrl + encodeURIComponent(msg), '_blank');
 
-  // Limpiar el conteo para el próximo envío (conserva el tipo de cambio).
+  // Limpiar el conteo, ajustes y comentarios para el próximo envío (conserva el tipo de cambio).
   document.querySelectorAll('#envio-flujo input[type=number]').forEach(inp => { if (inp.id !== 'env-tc') inp.value = 0; });
+  const ajCont = document.getElementById('env-ajustes'); if (ajCont) ajCont.innerHTML = '';
+  const comEl = document.getElementById('env-comentarios'); if (comEl) comEl.value = '';
   actualizarContadoEnvio();
 
   registrarEnvioDeposito(codigo, fechas, rep);
