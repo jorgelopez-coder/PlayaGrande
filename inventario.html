@@ -2249,10 +2249,13 @@ async function renderListaTomas() {
     // ── En proceso: abrir para continuar el conteo ──
     if (enProceso) {
       const nLoc = loc.lineas_contadas || Object.keys(loc.lineas||{}).length || 0;
-      return `<div class="hist-item" onclick="abrirToma()" style="cursor:pointer;">
+      return `<div class="hist-item" onclick="abrirToma()" style="cursor:pointer;align-items:flex-start;">
         <div>
           <div style="font-weight:600;font-size:14px;">${escHtml(id)}</div>
           <div style="font-size:12px;color:var(--muted);margin-top:2px;">Fecha: ${escHtml(fecha)} · ${nLoc} productos contados</div>
+          <div style="margin-top:8px;">
+            <button type="button" class="btn-sm" style="color:#991b1b;border-color:#fca5a5;" onclick="event.stopPropagation();eliminarTomaEnProceso('${escJs(id)}')">\u{1F5D1} Eliminar toma</button>
+          </div>
         </div>
         <div style="display:flex;align-items:center;gap:14px;">
           <span class="status-proceso">En proceso</span>
@@ -2289,6 +2292,7 @@ async function renderListaTomas() {
           <div style="font-size:12px;color:var(--muted);margin-top:2px;">${rem.usuario ? 'Por ' + escHtml(rem.usuario) + ' · ' : ''}iniciada ${escHtml(desde)} · ${rem.lineas||0} productos</div>
           <div style="margin-top:8px;">
             <button type="button" class="btn-sm" style="color:var(--teal);border-color:var(--teal-lt);" onclick="event.stopPropagation();continuarTomaRemota('${escJs(id)}')">↧ Continuar en este equipo</button>
+            <button type="button" class="btn-sm" style="color:#991b1b;border-color:#fca5a5;margin-left:8px;" onclick="event.stopPropagation();eliminarTomaEnProceso('${escJs(id)}')">\u{1F5D1} Eliminar</button>
           </div>
         </div>
         <div style="display:flex;align-items:center;gap:14px;">
@@ -2390,6 +2394,45 @@ function continuarTomaRemota(id){
   switchTab('actual', document.getElementById('tab-btn-actual'));
   renderActualMeta(); renderActual(); cargarReferenciaToma();
   showToast('Continuando la toma ' + t.id + ' en este equipo.','success');
+}
+
+// Elimina una toma EN PROCESO (pide codigo de administrador). Sirve para la
+// toma de este equipo y para una iniciada en otro equipo (que solo vive en el
+// Sheet compartido TOMAS_PROCESO). Borra el conteo en progreso para todos.
+async function eliminarTomaEnProceso(id){
+  if (!id) return;
+  const code = prompt('Codigo de administrador para ELIMINAR la toma en proceso ' + id + ':');
+  if (code === null) return;
+  if (String(code).trim().toLowerCase() !== INV_ADMIN_CODE){ showToast('Codigo incorrecto.','error'); return; }
+  if (!confirm('\u00bfEliminar la toma en proceso ' + id + '?\n\nSe borra el conteo en progreso para todos los equipos. Esta accion no se puede deshacer.')) return;
+
+  // 1) Borrar del Sheet compartido (TOMAS_PROCESO), confirmando exito/fallo.
+  if (APPS_SCRIPT_INVENTARIO && APPS_SCRIPT_INVENTARIO.indexOf('TODO_') !== 0){
+    try {
+      const resp = await fetchConTimeout(APPS_SCRIPT_INVENTARIO, {
+        method:'POST', body: new URLSearchParams({ data: JSON.stringify({ modulo:'proceso_eliminar', id: id }) })
+      }, 20000);
+      const out = await resp.json();
+      if (!out.ok) throw new Error(out.error || 'Error del backend');
+    } catch(e){
+      showToast('No se pudo eliminar del Sheet compartido: ' + (e.message || e), 'error');
+      return;
+    }
+  }
+
+  // 2) Quitar la copia local de este dispositivo, si existe.
+  const t = tomas.find(x => x.id === id);
+  if (t){ t.estado = 'cancelada'; saveTomas(tomas); }
+  if (tomaActual && tomaActual.id === id){
+    tomaActual = null;
+    const tb = document.getElementById('tab-btn-actual');
+    if (tb) tb.style.display = 'none';
+    switchTab('tomas', document.querySelectorAll('.tab')[0]);
+  }
+  if (PROCESO_REMOTO && PROCESO_REMOTO[id]) delete PROCESO_REMOTO[id];
+
+  showToast('Toma en proceso ' + id + ' eliminada.','success');
+  renderListaTomas();
 }
 
 // Reintenta subir al Sheet una toma que quedó 'pendiente'. Si sube, pasa a
