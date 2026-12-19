@@ -1002,7 +1002,11 @@ function programarSyncProceso(){
 }
 
 async function sincronizarProcesoEnSheet(toma){
-  if (!toma || !toma.id || !APPS_SCRIPT_INVENTARIO || APPS_SCRIPT_INVENTARIO.indexOf('TODO_')===0) return;
+  // Guard: nunca re-crear la fila de proceso de una toma que ya se finalizó o
+  // canceló — evita que un autosave rezagado la reviva en TOMAS_PROCESO después
+  // de que finalizarToma ya la borró (causa de tomas finalizadas que seguían
+  // apareciendo "en proceso").
+  if (!toma || !toma.id || toma.estado !== 'en_proceso' || !APPS_SCRIPT_INVENTARIO || APPS_SCRIPT_INVENTARIO.indexOf('TODO_')===0) return;
   try {
     await fetchConTimeout(APPS_SCRIPT_INVENTARIO, {
       method:'POST', body: new URLSearchParams({ data: JSON.stringify(tomaProcesoPayload(toma)) })
@@ -2017,6 +2021,7 @@ async function finalizarToma() {
   // fue exitosa; si falla queda 'pendiente' de subir (visible en la lista con
   // aviso y botón de reintento), para no dar por guardado un conteo que nunca
   // llegó al Sheet. (Pedido de Jorge 2026-12-14.)
+  clearTimeout(SYNC_PROCESO_TIMER); // cancela un autosave debounced pendiente, para que no reviva la fila de proceso después de finalizar
   tomaActual.fecha_fin       = new Date().toISOString();
   tomaActual.lineas_contadas = lineasContadas;
 
@@ -2213,6 +2218,13 @@ async function renderListaTomas() {
     if (token !== LISTA_TOMAS_TOKEN) return;
     (rp || []).forEach(t => { procesoPorId[t.id] = t; });
   } catch(e) { procesoPorId = {}; }
+  // Auto-limpieza: una toma que ya está FINALIZADA en el Sheet (HISTORIAL) no
+  // debe seguir figurando como "en proceso". Si quedó una fila fantasma en
+  // TOMAS_PROCESO (p.ej. por un autosave rezagado al finalizar), la quitamos de
+  // la vista y la borramos del Sheet compartido.
+  Object.keys(procesoPorId).forEach(function(pid){
+    if (sheetPorId[pid]) { delete procesoPorId[pid]; eliminarProcesoEnSheet(pid); }
+  });
   PROCESO_REMOTO = procesoPorId;
 
   // 3) Unión por Toma ID
