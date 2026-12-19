@@ -978,13 +978,19 @@ let SYNC_PROCESO_TIMER = null;
 
 function usuarioSesion(){ return (PORTAL_SESION && (PORTAL_SESION.nombre || PORTAL_SESION.rol)) || ''; }
 
+// Una fila de TOMAS_PROCESO marcada como reabierta corresponde a una toma
+// finalizada que un admin volvió a abrir a propósito (sí debe verse "en
+// proceso" para todos, aunque ya exista en HISTORIAL) — no es una fila
+// fantasma de un autosave rezagado.
+function procesoReabierta(rem){ try { return !!(JSON.parse((rem&&rem.json)||'{}').reabierta); } catch(e){ return false; } }
+
 function tomaProcesoPayload(toma){
   const nLineas = Object.keys(toma.lineas||{}).length;
   const minimal = {
     id: toma.id, kiosko: toma.kiosko,
     fecha_inicio: toma.fecha_inicio || '', fecha_toma: toma.fecha_toma || '',
     estado: 'en_proceso', lineas: toma.lineas || {}, extras: toma.extras || [],
-    valor_total: toma.valor_total || 0
+    valor_total: toma.valor_total || 0, reabierta: !!toma.reabierta
   };
   return {
     modulo: 'proceso_guardar', id: toma.id, kiosko: toma.kiosko,
@@ -2223,7 +2229,7 @@ async function renderListaTomas() {
   // TOMAS_PROCESO (p.ej. por un autosave rezagado al finalizar), la quitamos de
   // la vista y la borramos del Sheet compartido.
   Object.keys(procesoPorId).forEach(function(pid){
-    if (sheetPorId[pid]) { delete procesoPorId[pid]; eliminarProcesoEnSheet(pid); }
+    if (sheetPorId[pid] && !procesoReabierta(procesoPorId[pid])) { delete procesoPorId[pid]; eliminarProcesoEnSheet(pid); }
   });
   PROCESO_REMOTO = procesoPorId;
 
@@ -2241,7 +2247,7 @@ async function renderListaTomas() {
     const l = localPorId[id];
     if (l && l.estado === 'en_proceso') return 3;
     if (l && l.estado === 'pendiente')  return 2;
-    if (!l && procesoPorId[id] && !sheetPorId[id]) return 1;
+    if (!l && procesoPorId[id] && (!sheetPorId[id] || procesoReabierta(procesoPorId[id]))) return 1;
     return 0;
   };
   ids.sort((a,b) => {
@@ -2296,7 +2302,7 @@ async function renderListaTomas() {
     }
 
     // ── En proceso en OTRO equipo (viene del Sheet) ──
-    if (!loc && rem && !sheet) {
+    if (!loc && rem && (!sheet || procesoReabierta(rem))) {
       const desde = rem.fecha_inicio ? new Date(rem.fecha_inicio).toLocaleString('es-CR') : '—';
       return `<div class="hist-item" style="align-items:flex-start;">
         <div>
