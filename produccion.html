@@ -252,6 +252,15 @@ input[type=number]::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
 .base-row select,.base-row input{width:100%}
 .base-head{margin-bottom:6px;color:var(--muted);font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.04em;align-items:end}
 .base-head span{padding:0 2px}
+.base-item{margin-bottom:4px}
+.base-compras{margin:-2px 0 6px}
+.link-compras{background:none;border:none;color:var(--blue);cursor:pointer;font-size:11.5px;font-family:var(--font-m);padding:2px 0}
+.link-compras:hover{text-decoration:underline}
+.bc-nota{font-size:11.5px;color:var(--muted);padding:4px 2px}
+.bc-err{color:var(--red)}
+.bc-tabla{margin:4px 0 6px;font-size:11.5px;background:var(--surface);border:1px solid var(--border);border-radius:8px;overflow:hidden}
+.bc-tabla th{padding:.4rem .6rem}
+.bc-tabla td{padding:.35rem .6rem}
 @media(max-width:640px){.base-row{grid-template-columns:1fr 1fr auto}.base-head{display:none}}
 </style>
 
@@ -434,6 +443,7 @@ function sesionNombre() {
 let CAT = { base: [], porcionados: [], config: {} };
 let KIOSKOS = [];
 let BASES = [{ ref:'', nombre:'', unidad:'', peso:'', costoU:'', valor:'' }]; // productos base (mezcla)
+let COMPRAS_BASE = {};  // ref -> { estado, lista, error } — últimas compras por base
 let DEST = [{ porId: '', num: '', peso: '' }];  // porciones destino (porId = índice en CAT.porcionados)
 let fotoBase64 = null;
 let PROCESOS = [];
@@ -574,7 +584,9 @@ function renderBases() {
     const hint = !b.ref ? '' :
       (b.sinCosto ? '<span style="color:var(--amber)">Unidad: ' + esc(unidad) + ' · sin costo en el Maestro, ponelo a mano</span>'
                   : 'Unidad: ' + esc(unidad) + ' · Maestro: ' + money(b.costoU));
+    const comprasHtml = b.ref ? bloqueComprasBase(b, i) : '';
     return `
+    <div class="base-item">
     <div class="base-row">
       <div class="base-unidad" id="base-hint-${i}">${hint}</div>
       <select onchange="alElegirBase(${i},this.value)">${opcionesBase(idxBaseDeRef(b.ref))}</select>
@@ -582,6 +594,8 @@ function renderBases() {
       <input type="number" min="0" step="any" placeholder="Costo/u" value="${esc(b.costoU)}" oninput="BASES[${i}].costoU=this.value;BASES[${i}].valorManual=false;recalcularProceso()"/>
       <input type="number" min="0" step="any" placeholder="Valor" value="${esc(b.valor)}" oninput="BASES[${i}].valor=this.value;BASES[${i}].valorManual=true;recalcularProceso()"/>
       <button class="btn-x" onclick="quitarBase(${i})" ${BASES.length<=1?'disabled':''} title="Quitar">✕</button>
+    </div>
+    ${comprasHtml}
     </div>`;
   }).join('');
   recalcularProceso();
@@ -595,6 +609,7 @@ function alElegirBase(i, val) {
   } else {
     b.ref = ''; b.nombre = ''; b.unidad = ''; b.costoU = ''; b.sinCosto = false;
   }
+  b.comprasAbierto = false;
   renderBases();
 }
 function agregarBase() { BASES.push({ ref:'', nombre:'', unidad:'', peso:'', costoU:'', valor:'' }); renderBases(); }
@@ -603,6 +618,52 @@ function unidadComunBases() {
   const us = BASES.filter(b => b.ref && n(b.peso) > 0).map(b => (b.unidad || 'unidad'));
   if (!us.length) return '';
   return us.every(u => u === us[0]) ? us[0] : '';   // '' = unidades mezcladas
+}
+
+// ── ÚLTIMAS COMPRAS DEL PRODUCTO BASE ─────────────────────────────
+function bloqueComprasBase(b, i) {
+  const abierto = !!b.comprasAbierto;
+  return `<div class="base-compras">
+    <button type="button" class="link-compras" onclick="toggleComprasBase(${i})">${abierto ? '\u25be' : '\u25b8'} \u00daltimas compras</button>
+    ${abierto ? contenidoComprasBase(COMPRAS_BASE[b.ref]) : ''}
+  </div>`;
+}
+function toggleComprasBase(i) {
+  const b = BASES[i]; if (!b || !b.ref) return;
+  b.comprasAbierto = !b.comprasAbierto;
+  if (b.comprasAbierto) cargarComprasBase(b.ref, b.nombre);
+  else renderBases();
+}
+async function cargarComprasBase(ref, nombre) {
+  const cache = COMPRAS_BASE[ref];
+  if (cache && cache.estado === 'ok') { renderBases(); return; }
+  COMPRAS_BASE[ref] = { estado: 'cargando', lista: [] };
+  renderBases();
+  try {
+    const data = await apiGet({ accion: 'compras_base', nombre: nombre });
+    if (!data.ok) throw new Error(data.error || 'No se pudieron cargar las compras');
+    COMPRAS_BASE[ref] = { estado: 'ok', lista: data.compras || [] };
+  } catch (e) {
+    COMPRAS_BASE[ref] = { estado: 'error', lista: [], error: e.message };
+  }
+  renderBases();
+}
+function contenidoComprasBase(estado) {
+  if (!estado || estado.estado === 'cargando') return '<div class="bc-nota">Cargando\u2026</div>';
+  if (estado.estado === 'error') return '<div class="bc-nota bc-err">' + esc(estado.error || 'Error') + '</div>';
+  const lista = estado.lista || [];
+  if (!lista.length) return '<div class="bc-nota">Sin compras registradas para este producto.</div>';
+  return '<table class="datos bc-tabla"><thead><tr>' +
+    '<th>Fecha</th><th>Proveedor</th><th>Producto</th><th class="num">Cantidad</th><th class="num">Precio u.</th>' +
+    '</tr></thead><tbody>' +
+    lista.map(function (c) {
+      const sim = c.moneda === 'USD' ? '$' : '\u20a1';
+      const precio = sim + n(c.precioUnitario).toLocaleString('es-CR', { maximumFractionDigits: 2 });
+      const cantTxt = cant(c.cantidad, 2) + (c.unidad ? ' ' + esc(c.unidad) : '');
+      return '<tr><td>' + esc(c.fecha || '\u2014') + '</td><td>' + esc(c.proveedor || '\u2014') +
+             '</td><td>' + esc(c.producto || '\u2014') + '</td><td class="num">' + cantTxt +
+             '</td><td class="num">' + precio + '</td></tr>';
+    }).join('') + '</tbody></table>';
 }
 
 // ── PORCIONES DESTINO (dinámicas) ─────────────────────────────────
