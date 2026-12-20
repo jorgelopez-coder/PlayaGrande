@@ -244,6 +244,7 @@ input[type=number]::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
 .dest-row .btn-x{border:1px solid var(--red-lt);background:transparent;color:var(--red);border-radius:7px;cursor:pointer;font-size:14px;padding:8px 10px;line-height:1}
 .dest-row .btn-x:disabled{opacity:.3;cursor:not-allowed}
 .dest-row select,.dest-row input{width:100%}
+.dest-principal{display:flex;align-items:center;font-weight:600;font-size:13px;min-height:38px;padding:0 2px}
 @media(max-width:640px){.dest-row{grid-template-columns:1fr 1fr auto}.dest-row .dest-valor{grid-column:1/-1}}
 .dest-row.med-u{grid-template-columns:1.5fr 1fr 1.4fr auto}
 .seg-group{display:inline-flex;border:1px solid var(--border);border-radius:9px;overflow:hidden;background:var(--surface)}
@@ -294,6 +295,18 @@ input[type=number]::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
       </div>
     </div>
 
+    <div class="seccion" style="margin-bottom:1.25rem">
+      <div class="seccion-titulo">¿Qué porción o subreceta vamos a trabajar?</div>
+      <p class="field-hint" style="margin-bottom:10px">
+        Elegí primero la porción o subreceta principal de este proceso. Luego registrás
+        los productos base y las cantidades producidas.
+      </p>
+      <div class="field">
+        <label for="pr-principal">Porción o subreceta principal<span class="req">*</span></label>
+        <select id="pr-principal" onchange="setPorcionPrincipal(this.value)"><option value="" disabled selected>Cargando catálogo…</option></select>
+      </div>
+    </div>
+
     <div class="field" style="margin-bottom:1.25rem">
       <label>¿Cómo se mide este proceso?</label>
       <div id="pr-medida-toggle" class="seg-group">
@@ -320,8 +333,9 @@ input[type=number]::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
     <div class="seccion">
       <div class="seccion-titulo">Porciones generadas</div>
       <p class="field-hint" style="margin-bottom:10px">
-        Podés generar <b>varias porciones destino</b> del mismo bruto (ej. filete + recorte).
-        El valor bruto se reparte entre ellas proporcional al peso que consume cada una.
+        La primera fila es la <b>porción principal</b> que elegiste arriba. Podés agregar
+        <b>más porciones destino</b> del mismo bruto (ej. filete + recorte); el valor bruto
+        se reparte entre todas proporcional al peso que consume cada una.
       </p>
       <div id="pr-dest-head" style="margin-bottom:6px;color:var(--muted);font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.04em"></div>
       <div id="pr-destinos"></div>
@@ -717,20 +731,37 @@ function renderDestHead() {
     : '<span>Porción destino</span><span>Porciones</span><span>Peso c/u</span><span>Valor</span><span></span>';
   c.innerHTML = `<div style="display:grid;grid-template-columns:${cols};gap:8px;width:100%">${spans}</div>`;
 }
+function nombrePorcionado(porId) {
+  const p = CAT.porcionados[+porId];
+  return p ? (esc(p.nombre) + (p.peExiste ? '' : ' (nuevo)')) : '';
+}
+function poblarPrincipal() {
+  const sel = document.getElementById('pr-principal');
+  if (sel) sel.innerHTML = opcionesPorcionado(DEST[0] ? DEST[0].porId : '');
+}
+function setPorcionPrincipal(val) {
+  if (!DEST[0]) DEST[0] = { porId:'', num:'', peso:'' };
+  DEST[0].porId = val;
+  renderDestinos();
+}
 function renderDestinos() {
   renderDestHead();
+  poblarPrincipal();
   const c = document.getElementById('pr-destinos');
   if (!c) return;
   const uni = esUnidades();
   c.innerHTML = DEST.map((d, i) => {
     const cantInput = `<input type="number" min="0" step="any" placeholder="${uni?'Cantidad':'Porciones'}" value="${esc(d.num)}" oninput="DEST[${i}].num=this.value;recalcularProceso()"/>`;
     const pesoInput = uni ? '' : `<input type="number" min="0" step="any" placeholder="Peso c/u" value="${esc(d.peso)}" oninput="DEST[${i}].peso=this.value;recalcularProceso()"/>`;
+    const nombreCell = (i === 0)
+      ? `<div class="dest-principal">${d.porId !== '' ? '★ ' + nombrePorcionado(d.porId) : '<span style=\'color:var(--muted);font-weight:400\'>Elegí la porción principal arriba ↑</span>'}</div>`
+      : `<select onchange="DEST[${i}].porId=this.value;recalcularProceso()">${opcionesPorcionado(d.porId)}</select>`;
     return `
     <div class="dest-row${uni?' med-u':''}">
-      <select onchange="DEST[${i}].porId=this.value;recalcularProceso()">${opcionesPorcionado(d.porId)}</select>
+      ${nombreCell}
       ${cantInput}${pesoInput}
       <div class="dest-valor" id="dest-valor-${i}">—</div>
-      <button class="btn-x" onclick="quitarDestino(${i})" ${DEST.length<=1?'disabled':''} title="Quitar">✕</button>
+      <button class="btn-x" onclick="quitarDestino(${i})" ${i===0?'disabled':''} title="${i===0?'La porción principal se cambia arriba':'Quitar'}">✕</button>
     </div>`;
   }).join('');
   recalcularProceso();
