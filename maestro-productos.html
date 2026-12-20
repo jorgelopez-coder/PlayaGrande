@@ -1842,7 +1842,8 @@ function renderSinAsociarLista(){
   if (!total){ cont.innerHTML = '<div class="empty-state">Todo lo que aplica ya está asociado. 🎉</div>'; return; }
   if (!lista.length){ cont.innerHTML = '<div class="empty-state">Sin resultados para esa búsqueda.</div>'; return; }
   const capped = lista.slice(0, 200);
-  let html = '<table class="stock-table"><thead><tr><th style="width:30px"><input type="checkbox" id="sa-chk-all" onchange="toggleSaSelAll(this.checked)" title="Seleccionar todo"/></th><th>Proveedor</th><th>Producto en factura</th><th>Precio compra</th><th>Cant.</th><th>Costo u.</th><th>Producto estándar</th><th>Costo/u. estándar</th><th></th></tr></thead><tbody>';
+  let html = '<div style="display:flex;justify-content:flex-end;margin-bottom:8px">'+'<button class="btn-sm" id="btn-sa-guardar-lineas" style="background:var(--green,#2a7);color:#fff;font-weight:600" onclick="guardarLineasConPe()" title="Asocia de una vez todas las líneas que ya tienen un producto estándar elegido en su selector — cada una al suyo">\uD83D\uDCBE Guardar líneas con producto estándar</button></div>';
+  html += '<table class="stock-table"><thead><tr><th style="width:30px"><input type="checkbox" id="sa-chk-all" onchange="toggleSaSelAll(this.checked)" title="Seleccionar todo"/></th><th>Proveedor</th><th>Producto en factura</th><th>Precio compra</th><th>Cant.</th><th>Costo u.</th><th>Producto estándar</th><th>Costo/u. estándar</th><th></th></tr></thead><tbody>';
   capped.forEach(m=>{
     const i = SA_ROWS.push(m.clave) - 1;
     const sug = sugerirPe(m);
@@ -2098,6 +2099,53 @@ async function asociarSeleccionadas(){
     showToast('No se pudo asociar — ' + e.message, 'error');
   } finally {
     if (btn){ btn.disabled = false; btn.textContent = '✓ Asociar seleccionadas'; }
+  }
+}
+// Asocia de una vez TODAS las líneas visibles de la Lista que ya tengan un
+// producto estándar elegido en su propio selector (cada una a SU producto),
+// respetando el precio/cantidad escritos por línea. Agrupa por PE para usar el lote.
+async function guardarLineasConPe(){
+  const porPe = {};           // peId -> [{clave, precio, cantidad}]
+  let totalLineas = 0;
+  SA_ROWS.forEach((clave, i) => {
+    if (clave == null) return;
+    const sel = document.getElementById('sa-pe-'+i);
+    const peId = sel ? sel.value : '';
+    if (!peId) return;
+    const precio = _vnum('sa-pr-'+i); const cantidad = _vnum('sa-cn-'+i);
+    (porPe[peId] = porPe[peId] || []).push({ clave: clave, precio: precio==null?'':precio, cantidad: cantidad==null?'':cantidad });
+    totalLineas++;
+  });
+  if (!totalLineas){ showToast('Ninguna línea tiene un producto estándar elegido', 'error'); return; }
+  if (!confirm('¿Asociar '+totalLineas+' línea(s), cada una a su producto estándar elegido?')) return;
+  const btn = document.getElementById('btn-sa-guardar-lineas');
+  if (btn){ btn.disabled = true; btn.textContent = '\uD83D\uDCBE Guardando…'; }
+  try {
+    let asociados = 0, fallidos = 0;
+    for (const peId of Object.keys(porPe)){
+      const items = porPe[peId];
+      const claves = items.map(it => it.clave);
+      try {
+        // Vía rápida: una llamada por producto estándar (requiere 'maestro_asociar_pe_lote').
+        const r = await postAP({ modulo:'maestro_asociar_pe_lote', claves: claves, items: items, pe_id: peId });
+        asociados += (r && r.asociados) || claves.length;
+      } catch (eLote){
+        // Backend viejo sin lote: una por una.
+        for (const it of items){
+          try { await postAP({ modulo:'maestro_asociar_pe', clave: it.clave, pe_id: peId, precio: it.precio, cantidad: it.cantidad, conversion: '' }); asociados++; }
+          catch (e1){ fallidos++; }
+        }
+      }
+    }
+    if (!asociados){ throw new Error('ninguna línea se pudo asociar'); }
+    showToast('Asociadas '+asociados+' de '+totalLineas+(fallidos?(' ('+fallidos+' con error)'):'')+' \u2713');
+    SA_SEL.clear();
+    await cargarMaestro();
+    renderAsociacion(); renderSinAsociar();
+  } catch (e){
+    showToast('No se pudo guardar — '+e.message, 'error');
+  } finally {
+    if (btn){ btn.disabled = false; btn.textContent = '\uD83D\uDCBE Guardar líneas con producto estándar'; }
   }
 }
 function recalcSA(i){
