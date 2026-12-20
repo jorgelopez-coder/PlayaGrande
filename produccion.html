@@ -474,8 +474,9 @@ function sesionNombre() {
 // ── ESTADO ────────────────────────────────────────────────────────
 let CAT = { base: [], porcionados: [], config: {} };
 let KIOSKOS = [];
-let BASES = [{ ref:'', nombre:'', unidad:'', peso:'', costoU:'', valor:'', comprasSel:[], facturas:[] }]; // productos base (mezcla)
+let BASES = [{ ref:'', nombre:'', unidad:'', peso:'', costoU:'', valor:'', comprasSel:[], facturas:[], procesosSel:[], procesos:[], interno:false }]; // productos base (mezcla)
 let COMPRAS_BASE = {};  // ref@@kioskoClave -> { estado, lista, error } — últimas compras por base y kiosko
+let PROCESOS_BASE = {};  // ref -> { estado, lista, error } — últimos procesos que produjeron la base (producción interna)
 let MEDIDA = 'peso';   // 'peso' = peso bruto + merma | 'unidades' = compra/porcionado por unidad
 let DEST = [{ porId: '', num: '', peso: '' }];  // porciones destino (porId = índice en CAT.porcionados)
 let fotoBase64 = null;
@@ -617,7 +618,7 @@ function renderBases() {
     const hint = !b.ref ? '' :
       (b.sinCosto ? '<span style="color:var(--amber)">Unidad: ' + esc(unidad) + ' · sin costo en el Maestro, ponelo a mano</span>'
                   : 'Unidad: ' + esc(unidad) + ' · Maestro: ' + money(b.costoU));
-    const comprasHtml = b.ref ? bloqueComprasBase(b, i) : '';
+    const comprasHtml = b.ref ? bloqueOrigenBase(b, i) : '';
     // chipFacturas() se usa en la plantilla de abajo
     return `
     <div class="base-item">
@@ -629,7 +630,7 @@ function renderBases() {
       <input type="number" min="0" step="any" placeholder="Valor" value="${esc(b.valor)}" oninput="BASES[${i}].valor=this.value;BASES[${i}].valorManual=true;recalcularProceso()"/>
       <button class="btn-x" onclick="quitarBase(${i})" ${BASES.length<=1?'disabled':''} title="Quitar">✕</button>
     </div>
-    ${chipFacturas(b, i)}
+    ${chipOrigen(b, i)}
     ${comprasHtml}
     </div>`;
   }).join('');
@@ -641,14 +642,17 @@ function alElegirBase(i, val) {
   if (p) {
     b.ref = p.ref; b.nombre = p.nombre; b.unidad = p.unidad || 'unidad';
     b.costoU = p.costoUnitario || ''; b.sinCosto = !!p.sinCosto; b.valorManual = false;
+    b.interno = !!p.interno;
   } else {
     b.ref = ''; b.nombre = ''; b.unidad = ''; b.costoU = ''; b.sinCosto = false;
+    b.interno = false;
   }
   b.comprasSel = []; b.facturas = [];
-  b.comprasAbierto = false;
+  b.procesosSel = []; b.procesos = [];
+  b.comprasAbierto = false; b.procesosAbierto = false;
   renderBases();
 }
-function agregarBase() { BASES.push({ ref:'', nombre:'', unidad:'', peso:'', costoU:'', valor:'', comprasSel:[], facturas:[] }); renderBases(); }
+function agregarBase() { BASES.push({ ref:'', nombre:'', unidad:'', peso:'', costoU:'', valor:'', comprasSel:[], facturas:[], procesosSel:[], procesos:[], interno:false }); renderBases(); }
 function quitarBase(i) { if (BASES.length <= 1) return; BASES.splice(i, 1); renderBases(); }
 function unidadComunBases() {
   const us = BASES.filter(b => b.ref && n(b.peso) > 0).map(b => (b.unidad || 'unidad'));
@@ -768,6 +772,114 @@ function aplicarSeleccionCompras(i) {
   b.costoU = peso > 0 ? (Math.round((valor / peso) * 10000) / 10000) : b.costoU;
   b.valorManual = false;   // valor se recalcula como peso \u00d7 costo/u
   b.facturas = facs;
+}
+
+// ── ORIGEN DEL PRODUCTO BASE: compras (externo) o procesos (interno) ──
+function bloqueOrigenBase(b, i) {
+  return b.interno ? bloqueProcesosBase(b, i) : bloqueComprasBase(b, i);
+}
+function chipOrigen(b, i) {
+  return chipFacturas(b, i) + chipProcesos(b, i);
+}
+
+// ── ÚLTIMOS PROCESOS DEL PRODUCTO BASE (producción interna) ────────
+function bloqueProcesosBase(b, i) {
+  const abierto = !!b.procesosAbierto;
+  return `<div class="base-compras">
+    <button type="button" class="link-compras" onclick="toggleProcesosBase(${i})">${abierto ? '\u25be' : '\u25b8'} \u00daltimos procesos de producci\u00f3n</button>
+    ${abierto ? contenidoProcesosBase(PROCESOS_BASE[b.ref], i) : ''}
+  </div>`;
+}
+function toggleProcesosBase(i) {
+  const b = BASES[i]; if (!b || !b.ref) return;
+  b.procesosAbierto = !b.procesosAbierto;
+  if (b.procesosAbierto) cargarProcesosBase(b.ref, b.nombre);
+  else renderBases();
+}
+async function cargarProcesosBase(ref, nombre) {
+  const cache = PROCESOS_BASE[ref];
+  if (cache && cache.estado === 'ok') { renderBases(); return; }
+  PROCESOS_BASE[ref] = { estado: 'cargando', lista: [] };
+  renderBases();
+  try {
+    const data = await apiGet({ accion: 'procesos_base', ref: ref, nombre: nombre });
+    if (!data.ok) throw new Error(data.error || 'No se pudieron cargar los procesos');
+    PROCESOS_BASE[ref] = { estado: 'ok', lista: data.procesos || [] };
+  } catch (e) {
+    PROCESOS_BASE[ref] = { estado: 'error', lista: [], error: e.message };
+  }
+  renderBases();
+}
+// Firma estable de un proceso (sobrevive recargas).
+function firmaProceso(c) {
+  return [c.procesoID || '', c.producto || '', c.cantidad, c.precioUnitario].join('|');
+}
+function contenidoProcesosBase(estado, i) {
+  if (!estado || estado.estado === 'cargando') return '<div class="bc-nota">Cargando\u2026</div>';
+  if (estado.estado === 'error') return '<div class="bc-nota bc-err">' + esc(estado.error || 'Error') + '</div>';
+  const lista = estado.lista || [];
+  if (!lista.length) return '<div class="bc-nota">Sin procesos de producci\u00f3n para este producto.</div>';
+  const b = BASES[i] || {};
+  const sel = Array.isArray(b.procesosSel) ? b.procesosSel : [];
+  return '<div class="bc-ayuda">Marc\u00e1 uno o varios procesos para asociarlos: se cargan la cantidad producida y el costo/u (pod\u00e9s editarlos luego).</div>' +
+    '<table class="datos bc-tabla"><thead><tr>' +
+    '<th class="bc-ck"></th><th>Fecha</th><th>Proceso</th><th>Kiosko</th><th>Producto</th><th class="num">Cantidad</th><th class="num">Costo u.</th>' +
+    '</tr></thead><tbody>' +
+    lista.map(function (c) {
+      const firma = firmaProceso(c);
+      const marcado = sel.indexOf(firma) >= 0;
+      const precio = '\u20a1' + n(c.precioUnitario).toLocaleString('es-CR', { maximumFractionDigits: 2 });
+      const cantTxt = cant(c.cantidad, 2) + (c.unidad ? ' ' + esc(c.unidad) : '');
+      return '<tr class="' + (marcado ? 'bc-sel' : '') + '">' +
+             '<td class="bc-ck"><input type="checkbox" ' + (marcado ? 'checked' : '') +
+             ' onchange="toggleProcesoSel(' + i + ',\'' + esc(firma).replace(/'/g, "&#39;") + '\',this.checked)"></td>' +
+             '<td>' + esc(c.fecha || '\u2014') + '</td><td>' + esc(c.procesoID || '\u2014') +
+             '</td><td>' + esc(c.kiosko || '\u2014') +
+             '</td><td>' + esc(c.producto || '\u2014') + '</td><td class="num">' + cantTxt +
+             '</td><td class="num">' + precio + '</td></tr>';
+    }).join('') + '</tbody></table>';
+}
+// Chip con los procesos asociados a la base (trazabilidad de producci\u00f3n interna).
+function chipProcesos(b, i) {
+  const ps = (b && Array.isArray(b.procesos)) ? b.procesos : [];
+  if (!ps.length) return '';
+  return '<div class="base-facturas">\ud83d\udd17 Procesos asociados: ' +
+    ps.map(function (x) { return '<span class="fac-chip">' + esc(x) + '</span>'; }).join(' ') +
+    ' <button type="button" class="link-compras" onclick="limpiarSeleccionProcesos(' + i + ')">quitar</button></div>';
+}
+function toggleProcesoSel(i, firma, on) {
+  const b = BASES[i]; if (!b || !b.ref) return;
+  b.procesosSel = Array.isArray(b.procesosSel) ? b.procesosSel.slice() : [];
+  const pos = b.procesosSel.indexOf(firma);
+  if (on && pos < 0) b.procesosSel.push(firma);
+  if (!on && pos >= 0) b.procesosSel.splice(pos, 1);
+  aplicarSeleccionProcesos(i);
+  renderBases();
+}
+function limpiarSeleccionProcesos(i) {
+  const b = BASES[i]; if (!b) return;
+  b.procesosSel = []; b.procesos = [];
+  renderBases();
+}
+// A partir de los procesos marcados: cantidad = \u03a3 cantidad producida, costo/u =
+// \u03a3 valorTotal / \u03a3 cantidad; guarda los ProcesoID para trazabilidad. Editable.
+function aplicarSeleccionProcesos(i) {
+  const b = BASES[i]; if (!b) return;
+  const est = PROCESOS_BASE[b.ref];
+  const lista = (est && est.lista) || [];
+  const marcados = lista.filter(function (c) { return (b.procesosSel || []).indexOf(firmaProceso(c)) >= 0; });
+  if (!marcados.length) { b.procesos = []; return; }
+  let peso = 0, valor = 0; const ids = [];
+  marcados.forEach(function (c) {
+    const q = n(c.cantidad);
+    peso += q; valor += (q * n(c.precioUnitario));
+    const id = (c.procesoID || '').toString().trim();
+    if (id && ids.indexOf(id) < 0) ids.push(id);
+  });
+  b.peso = peso ? (Math.round(peso * 10000) / 10000) : b.peso;
+  b.costoU = peso > 0 ? (Math.round((valor / peso) * 10000) / 10000) : b.costoU;
+  b.valorManual = false;
+  b.procesos = ids;
 }
 
 // ── PORCIONES DESTINO (dinámicas) ─────────────────────────────────
@@ -1042,7 +1154,8 @@ async function guardarProceso() {
     bases.push({
       ref: b.ref, nombre: b.nombre, unidad: b.unidad || 'g',
       costoUnitario: n(b.costoU), peso: peso, valor: n(b.valor),
-      facturas: Array.isArray(b.facturas) ? b.facturas : []
+      facturas: Array.isArray(b.facturas) ? b.facturas : [],
+      procesos: Array.isArray(b.procesos) ? b.procesos : []
     });
   });
   if (!bases.length) return showToast(esUnidades() ? 'Agregá al menos un producto base con cantidad.' : 'Agregá al menos un producto base con peso bruto.', 'error');
@@ -1082,7 +1195,7 @@ async function guardarProceso() {
 }
 function limpiarFormProceso() {
   setV('pr-nota', '');
-  BASES = [{ ref:'', nombre:'', unidad:'', peso:'', costoU:'', valor:'' }];
+  BASES = [{ ref:'', nombre:'', unidad:'', peso:'', costoU:'', valor:'', comprasSel:[], facturas:[], procesosSel:[], procesos:[], interno:false }];
   renderBases();
   DEST = [{ porId: '', num: '', peso: '' }];
   renderDestinos();
@@ -1155,7 +1268,7 @@ function abrirProceso(i) {
   const encBase = esUni ? 'Unidades' : 'Peso bruto';
   let html = '<div class="seccion-titulo">Producto' + (bases.length > 1 ? 's' : '') + ' base</div>';
   html += '<table class="datos"><thead><tr><th>Producto</th><th class="num">' + encBase + '</th><th class="num">Costo/u</th><th class="num">Valor</th></tr></thead><tbody>' +
-    bases.map(b => { const fac = (b.facturas && b.facturas.length) ? `<br><span class="prod-detalle">\ud83d\udd17 Fact.: ${esc(b.facturas.join(', '))}</span>` : ''; return `<tr><td>${esc(b.nombre)}${fac}</td><td class="num">${cant(b.peso,2)} ${esc(b.unidad||'')}</td><td class="num">${money(b.costoUnitario)}</td><td class="num">${money(b.valor)}</td></tr>`; }).join('') +
+    bases.map(b => { const fac = (b.facturas && b.facturas.length) ? `<br><span class="prod-detalle">\ud83d\udd17 Fact.: ${esc(b.facturas.join(', '))}</span>` : ''; const proc = (b.procesos && b.procesos.length) ? `<br><span class="prod-detalle">\ud83d\udd17 Proc.: ${esc(b.procesos.join(', '))}</span>` : ''; return `<tr><td>${esc(b.nombre)}${fac}${proc}</td><td class="num">${cant(b.peso,2)} ${esc(b.unidad||'')}</td><td class="num">${money(b.costoUnitario)}</td><td class="num">${money(b.valor)}</td></tr>`; }).join('') +
     (bases.length > 1 ? `<tr><td style="font-weight:700">Total</td><td class="num"></td><td class="num"></td><td class="num" style="font-weight:700">${money(p.valorBruto)}</td></tr>` : '') +
     '</tbody></table>';
   if (esUni) {
