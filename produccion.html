@@ -245,6 +245,11 @@ input[type=number]::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
 .dest-row .btn-x:disabled{opacity:.3;cursor:not-allowed}
 .dest-row select,.dest-row input{width:100%}
 @media(max-width:640px){.dest-row{grid-template-columns:1fr 1fr auto}.dest-row .dest-valor{grid-column:1/-1}}
+.dest-row.med-u{grid-template-columns:1.5fr 1fr 1.4fr auto}
+.seg-group{display:inline-flex;border:1px solid var(--border);border-radius:9px;overflow:hidden;background:var(--surface)}
+.seg{border:none;background:transparent;color:var(--muted);padding:8px 18px;cursor:pointer;font-size:13px;font-family:var(--font-b);font-weight:600}
+.seg+.seg{border-left:1px solid var(--border)}
+.seg.on{background:var(--green);color:#fff}
 .base-row{display:grid;grid-template-columns:1.6fr .9fr 1fr 1.2fr auto;gap:8px;align-items:start;margin-bottom:8px}
 .base-row .base-unidad{font-size:10.5px;color:var(--muted);font-family:var(--font-m);margin-top:3px;grid-column:1/-1;margin-bottom:2px}
 .base-row .btn-x{border:1px solid var(--red-lt);background:transparent;color:var(--red);border-radius:7px;cursor:pointer;font-size:14px;padding:8px 10px;line-height:1}
@@ -289,6 +294,15 @@ input[type=number]::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
       </div>
     </div>
 
+    <div class="field" style="margin-bottom:1.25rem">
+      <label>¿Cómo se mide este proceso?</label>
+      <div id="pr-medida-toggle" class="seg-group">
+        <button type="button" class="seg on" data-m="peso" onclick="setMedida('peso')">Peso bruto</button>
+        <button type="button" class="seg" data-m="unidades" onclick="setMedida('unidades')">Unidades</button>
+      </div>
+      <div class="field-hint">Peso: se porciona por peso y se calcula merma. Unidades: se compra por unidad y se porciona en cantidades.</div>
+    </div>
+
     <div class="seccion">
       <div class="seccion-titulo">Productos base (lo que se procesa en bruto)</div>
       <p class="field-hint" style="margin-bottom:10px">
@@ -297,7 +311,7 @@ input[type=number]::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
         porciones destino. Cada producto trae su costo del Maestro (editable).
       </p>
       <div class="base-row base-head">
-        <span>Producto base</span><span>Peso bruto</span><span>Costo/u</span><span>Valor (₡)</span><span></span>
+        <span>Producto base</span><span id="base-head-peso">Peso bruto</span><span>Costo/u</span><span>Valor (₡)</span><span></span>
       </div>
       <div id="pr-bases"></div>
       <button class="btn-sm" onclick="agregarBase()">+ Agregar producto base</button>
@@ -309,11 +323,7 @@ input[type=number]::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
         Podés generar <b>varias porciones destino</b> del mismo bruto (ej. filete + recorte).
         El valor bruto se reparte entre ellas proporcional al peso que consume cada una.
       </p>
-      <div class="field-row" style="margin-bottom:6px;color:var(--muted);font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.04em">
-        <div style="display:grid;grid-template-columns:1.5fr .8fr .9fr 1.4fr auto;gap:8px;width:100%">
-          <span>Porción destino</span><span>Porciones</span><span>Peso c/u</span><span>Valor</span><span></span>
-        </div>
-      </div>
+      <div id="pr-dest-head" style="margin-bottom:6px;color:var(--muted);font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.04em"></div>
       <div id="pr-destinos"></div>
       <button class="btn-sm" onclick="agregarDestino()">+ Agregar porción destino</button>
     </div>
@@ -322,7 +332,7 @@ input[type=number]::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
     <div class="resumen-grid" id="pr-resumen"></div>
     <div class="aviso err" id="pr-aviso-merma" style="display:none"></div>
 
-    <div class="seccion">
+    <div class="seccion" id="pr-merma-seccion">
       <div class="seccion-titulo">Merma (sugerida por diferencia)</div>
       <div class="field-row">
         <div class="field">
@@ -444,6 +454,7 @@ let CAT = { base: [], porcionados: [], config: {} };
 let KIOSKOS = [];
 let BASES = [{ ref:'', nombre:'', unidad:'', peso:'', costoU:'', valor:'' }]; // productos base (mezcla)
 let COMPRAS_BASE = {};  // ref@@kioskoClave -> { estado, lista, error } — últimas compras por base y kiosko
+let MEDIDA = 'peso';   // 'peso' = peso bruto + merma | 'unidades' = compra/porcionado por unidad
 let DEST = [{ porId: '', num: '', peso: '' }];  // porciones destino (porId = índice en CAT.porcionados)
 let fotoBase64 = null;
 let PROCESOS = [];
@@ -590,7 +601,7 @@ function renderBases() {
     <div class="base-row">
       <div class="base-unidad" id="base-hint-${i}">${hint}</div>
       <select onchange="alElegirBase(${i},this.value)">${opcionesBase(idxBaseDeRef(b.ref))}</select>
-      <input type="number" min="0" step="any" placeholder="Peso bruto" value="${esc(b.peso)}" oninput="BASES[${i}].peso=this.value;BASES[${i}].valorManual=false;recalcularProceso()"/>
+      <input type="number" min="0" step="any" placeholder="${MEDIDA==='unidades'?'Unidades':'Peso bruto'}" value="${esc(b.peso)}" oninput="BASES[${i}].peso=this.value;BASES[${i}].valorManual=false;recalcularProceso()"/>
       <input type="number" min="0" step="any" placeholder="Costo/u" value="${esc(b.costoU)}" oninput="BASES[${i}].costoU=this.value;BASES[${i}].valorManual=false;recalcularProceso()"/>
       <input type="number" min="0" step="any" placeholder="Valor" value="${esc(b.valor)}" oninput="BASES[${i}].valor=this.value;BASES[${i}].valorManual=true;recalcularProceso()"/>
       <button class="btn-x" onclick="quitarBase(${i})" ${BASES.length<=1?'disabled':''} title="Quitar">✕</button>
@@ -682,17 +693,40 @@ function opcionesPorcionado(sel) {
     (CAT.porcionados || []).map((p, idx) =>
       `<option value="${idx}"${String(idx)===String(sel)?' selected':''}>${esc(p.nombre)}${p.peExiste ? '' : ' (nuevo)'}</option>`).join('');
 }
+function esUnidades() { return MEDIDA === 'unidades'; }
+function setMedida(m) {
+  MEDIDA = (m === 'unidades') ? 'unidades' : 'peso';
+  const grp = document.getElementById('pr-medida-toggle');
+  if (grp) grp.querySelectorAll('.seg').forEach(b => b.classList.toggle('on', b.dataset.m === MEDIDA));
+  const bh = document.getElementById('base-head-peso'); if (bh) bh.textContent = esUnidades() ? 'Unidades' : 'Peso bruto';
+  const ms = document.getElementById('pr-merma-seccion'); if (ms) ms.style.display = esUnidades() ? 'none' : '';
+  renderBases();
+  renderDestinos();
+}
+function renderDestHead() {
+  const c = document.getElementById('pr-dest-head'); if (!c) return;
+  const cols = esUnidades() ? '1.5fr 1fr 1.4fr auto' : '1.5fr .8fr .9fr 1.4fr auto';
+  const spans = esUnidades()
+    ? '<span>Porción destino</span><span>Cantidad producida</span><span>Valor</span><span></span>'
+    : '<span>Porción destino</span><span>Porciones</span><span>Peso c/u</span><span>Valor</span><span></span>';
+  c.innerHTML = `<div style="display:grid;grid-template-columns:${cols};gap:8px;width:100%">${spans}</div>`;
+}
 function renderDestinos() {
+  renderDestHead();
   const c = document.getElementById('pr-destinos');
   if (!c) return;
-  c.innerHTML = DEST.map((d, i) => `
-    <div class="dest-row">
+  const uni = esUnidades();
+  c.innerHTML = DEST.map((d, i) => {
+    const cantInput = `<input type="number" min="0" step="any" placeholder="${uni?'Cantidad':'Porciones'}" value="${esc(d.num)}" oninput="DEST[${i}].num=this.value;recalcularProceso()"/>`;
+    const pesoInput = uni ? '' : `<input type="number" min="0" step="any" placeholder="Peso c/u" value="${esc(d.peso)}" oninput="DEST[${i}].peso=this.value;recalcularProceso()"/>`;
+    return `
+    <div class="dest-row${uni?' med-u':''}">
       <select onchange="DEST[${i}].porId=this.value;recalcularProceso()">${opcionesPorcionado(d.porId)}</select>
-      <input type="number" min="0" step="any" placeholder="Porciones" value="${esc(d.num)}" oninput="DEST[${i}].num=this.value;recalcularProceso()"/>
-      <input type="number" min="0" step="any" placeholder="Peso c/u" value="${esc(d.peso)}" oninput="DEST[${i}].peso=this.value;recalcularProceso()"/>
+      ${cantInput}${pesoInput}
       <div class="dest-valor" id="dest-valor-${i}">—</div>
       <button class="btn-x" onclick="quitarDestino(${i})" ${DEST.length<=1?'disabled':''} title="Quitar">✕</button>
-    </div>`).join('');
+    </div>`;
+  }).join('');
   recalcularProceso();
 }
 function agregarDestino() { DEST.push({ porId: '', num: '', peso: '' }); renderDestinos(); }
@@ -717,26 +751,43 @@ function recalcularProceso() {
   const unidad = unidadComunBases();                 // '' = unidades mezcladas
   const costoEfectivo = pesoBruto > 0 ? valorBruto / pesoBruto : 0;
 
-  // 2) peso total porcionado (suma de todos los destinos válidos)
-  let sumaW = 0, nDest = 0;
+  const uni = esUnidades();
+
+  // 2) total porcionado: por peso (num×peso) o por cantidad producida (num)
+  let sumaW = 0;
   DEST.forEach(d => {
     const por = CAT.porcionados[+d.porId];
-    const num = n(d.num), pp = n(d.peso);
-    if (por && num > 0 && pp > 0) { sumaW += num * pp; nDest++; }
+    const num = n(d.num), pp = uni ? 1 : n(d.peso);
+    if (por && num > 0 && pp > 0) { sumaW += num * pp; }
   });
 
-  // 3) valor por destino, proporcional al peso que consume del bruto combinado
+  // 3) valor por destino, proporcional a lo que consume del bruto combinado
   DEST.forEach((d, i) => {
     const cell = document.getElementById('dest-valor-' + i);
     if (!cell) return;
     const por = CAT.porcionados[+d.porId];
-    const num = n(d.num), pp = n(d.peso);
+    const num = n(d.num), pp = uni ? 1 : n(d.peso);
     if (!por || num <= 0 || pp <= 0) { cell.textContent = '—'; return; }
     const w = num * pp;
     const valorTotal = sumaW > 0 ? round2(valorBruto * (w / sumaW)) : 0;
     const valorPorcion = num > 0 ? round2(valorTotal / num) : 0;
-    cell.innerHTML = money(valorPorcion) + '/u<br><span style="opacity:.75">' + money(valorTotal) + ' total · ' + cant(w, 1) + (unidad ? ' ' + esc(unidad) : '') + '</span>';
+    const detalle = uni ? (cant(num, 0) + ' u') : (cant(w, 1) + (unidad ? ' ' + esc(unidad) : ''));
+    cell.innerHTML = money(valorPorcion) + '/u<br><span style="opacity:.75">' + money(valorTotal) + ' total · ' + detalle + '</span>';
   });
+
+  if (uni) {
+    // Modo unidades: no hay merma por peso (las unidades de entrada y salida no son comparables).
+    const costoUnidad = sumaW > 0 ? round2(valorBruto / sumaW) : 0;
+    document.getElementById('pr-resumen').innerHTML = [
+      ['Valor bruto', money(valorBruto)],
+      ['Productos base', basesValidas ? cant(basesValidas, 0) : '—'],
+      ['Unidades producidas', sumaW ? cant(sumaW, 0) : '—'],
+      ['Costo/unidad', sumaW ? money(costoUnidad) : '—']
+    ].map(x => `<div class="resumen-item"><div class="resumen-lbl">${x[0]}</div><div class="resumen-val">${x[1]}</div></div>`).join('');
+    const av = document.getElementById('pr-aviso-merma');
+    av.style.display = 'none';
+    return;
+  }
 
   const mermaPeso = Math.max(0, pesoBruto - sumaW);
   const mermaValor = round2(mermaPeso * costoEfectivo);
@@ -850,12 +901,13 @@ async function guardarProceso() {
       costoUnitario: n(b.costoU), peso: peso, valor: n(b.valor)
     });
   });
-  if (!bases.length) return showToast('Agregá al menos un producto base con peso bruto.', 'error');
+  if (!bases.length) return showToast(esUnidades() ? 'Agregá al menos un producto base con cantidad.' : 'Agregá al menos un producto base con peso bruto.', 'error');
 
+  const uni = esUnidades();
   const destinos = [];
   DEST.forEach(d => {
     const por = CAT.porcionados[+d.porId];
-    const num = n(d.num), pp = n(d.peso);
+    const num = n(d.num), pp = uni ? 1 : n(d.peso);
     if (!por || num <= 0 || pp <= 0) return;
     destinos.push({
       porcionadoID: por.id, porcionadoNombre: por.nombre,
@@ -863,13 +915,14 @@ async function guardarProceso() {
       numPorciones: num, pesoPorcion: pp
     });
   });
-  if (!destinos.length) return showToast('Agregá al menos una porción destino válida (porción, cantidad y peso).', 'error');
+  if (!destinos.length) return showToast(uni ? 'Agregá al menos una porción con cantidad producida.' : 'Agregá al menos una porción destino válida (porción, cantidad y peso).', 'error');
 
   const btn = document.getElementById('btn-guardar-proceso');
   btn.disabled = true; btn.textContent = 'Guardando…';
   const payload = {
     accion: 'proceso_guardar', clienteToken: uuid(), usuario: sesionNombre(),
     fechaHora: v('pr-fecha'), kiosko: v('pr-kiosko'),
+    medida: MEDIDA,
     bases: bases,
     destinos: destinos, foto: fotoBase64, nota: v('pr-nota')
   };
@@ -920,6 +973,10 @@ function renderProcesos() {
       ? '<span class="pill descartado">Anulado</span>'
       : '<span class="pill terminado">Registrado</span>';
     const u = p.baseUnidad || '';
+    const esUni = p.medida === 'unidades';
+    const mermaMetric = esUni
+      ? `<div class="lote-metric"><div class="lote-metric-lbl">Medida</div><div class="lote-metric-val">Unidades</div></div>`
+      : `<div class="lote-metric"><div class="lote-metric-lbl">Merma</div><div class="lote-metric-val ${p.mermaPct>15?'val-bad':(p.mermaPct>8?'val-warn':'val-ok')}">${cant(p.mermaPct,1)}%</div></div>`;
     return `<div class="lote-card" onclick="abrirProceso(${i})">
       <div class="lote-top">
         <span class="lote-id">${esc(p.procesoID)}</span>
@@ -931,7 +988,7 @@ function renderProcesos() {
         <div class="lote-metric"><div class="lote-metric-lbl">Kiosko</div><div class="lote-metric-val" style="font-family:var(--font-b)">${esc(p.kiosko)}</div></div>
         <div class="lote-metric"><div class="lote-metric-lbl">Bruto</div><div class="lote-metric-val">${cant(p.pesoBruto,1)} ${esc(u)}</div></div>
         <div class="lote-metric"><div class="lote-metric-lbl">Porciones</div><div class="lote-metric-val">${cant(totalPorciones(p),0)}</div></div>
-        <div class="lote-metric"><div class="lote-metric-lbl">Merma</div><div class="lote-metric-val ${p.mermaPct>15?'val-bad':(p.mermaPct>8?'val-warn':'val-ok')}">${cant(p.mermaPct,1)}%</div></div>
+        ${mermaMetric}
       </div>
     </div>`;
   }).join('');
@@ -942,31 +999,51 @@ function abrirProceso(i) {
   document.getElementById('m-titulo').textContent = p.baseNombre + ' → ' + destinoTitulo(p);
   document.getElementById('m-sub').textContent = p.procesoID + ' · ' + fechaCortaHora(p.fechaHora) + ' · ' + p.kiosko;
   const u = p.baseUnidad || '';
+  const esUni = p.medida === 'unidades';
 
   const bases = (p.bases && p.bases.length) ? p.bases
     : [{ nombre: p.baseNombre, unidad: p.baseUnidad, peso: p.pesoBruto, costoUnitario: p.costoUnitarioBruto, valor: p.valorBruto }];
+  const encBase = esUni ? 'Unidades' : 'Peso bruto';
   let html = '<div class="seccion-titulo">Producto' + (bases.length > 1 ? 's' : '') + ' base</div>';
-  html += '<table class="datos"><thead><tr><th>Producto</th><th class="num">Peso bruto</th><th class="num">Costo/u</th><th class="num">Valor</th></tr></thead><tbody>' +
+  html += '<table class="datos"><thead><tr><th>Producto</th><th class="num">' + encBase + '</th><th class="num">Costo/u</th><th class="num">Valor</th></tr></thead><tbody>' +
     bases.map(b => `<tr><td>${esc(b.nombre)}</td><td class="num">${cant(b.peso,2)} ${esc(b.unidad||'')}</td><td class="num">${money(b.costoUnitario)}</td><td class="num">${money(b.valor)}</td></tr>`).join('') +
     (bases.length > 1 ? `<tr><td style="font-weight:700">Total</td><td class="num"></td><td class="num"></td><td class="num" style="font-weight:700">${money(p.valorBruto)}</td></tr>` : '') +
     '</tbody></table>';
-  html += '<table class="datos" style="margin-top:1rem"><tbody>' + [
-    ['Peso porcionado', cant(p.pesoPorcionado, 2) + ' ' + esc(u)],
-    ['Peso de merma', cant(p.pesoMerma, 2) + ' ' + esc(u)],
-    ['Valor de merma (informativo)', money(p.valorMerma)],
-    ['Merma %', cant(p.mermaPct, 1) + '%']
-  ].map(f => `<tr><td style="color:var(--muted)">${f[0]}</td><td class="num" style="font-weight:700">${f[1]}</td></tr>`).join('') + '</tbody></table>';
+  if (esUni) {
+    const costoUnidad = p.pesoPorcionado > 0 ? (p.valorBruto / p.pesoPorcionado) : 0;
+    html += '<table class="datos" style="margin-top:1rem"><tbody>' + [
+      ['Unidades producidas', cant(p.pesoPorcionado, 0)],
+      ['Costo por unidad', money(costoUnidad)]
+    ].map(f => `<tr><td style="color:var(--muted)">${f[0]}</td><td class="num" style="font-weight:700">${f[1]}</td></tr>`).join('') + '</tbody></table>';
+  } else {
+    html += '<table class="datos" style="margin-top:1rem"><tbody>' + [
+      ['Peso porcionado', cant(p.pesoPorcionado, 2) + ' ' + esc(u)],
+      ['Peso de merma', cant(p.pesoMerma, 2) + ' ' + esc(u)],
+      ['Valor de merma (informativo)', money(p.valorMerma)],
+      ['Merma %', cant(p.mermaPct, 1) + '%']
+    ].map(f => `<tr><td style="color:var(--muted)">${f[0]}</td><td class="num" style="font-weight:700">${f[1]}</td></tr>`).join('') + '</tbody></table>';
+  }
 
   // destinos
   html += '<div class="seccion-titulo" style="margin-top:1.25rem">Porciones generadas</div>';
-  html += '<table class="datos"><thead><tr><th>Porción</th><th class="num">Cant.</th><th class="num">Peso c/u</th><th class="num">₡/porción</th><th class="num">₡ total</th></tr></thead><tbody>' +
-    (p.destinos||[]).map(d => `<tr>
-      <td>${esc(d.productoEstandarNombre || d.porcionadoNombre)}${d.productoEstandarID ? ' <span style="color:var(--muted);font-size:11px">('+esc(d.productoEstandarID)+')</span>' : ''}</td>
-      <td class="num">${cant(d.numPorciones,0)}</td>
-      <td class="num">${cant(d.pesoPorcion,2)} ${esc(u)}</td>
-      <td class="num">${money(d.valorPorcion)}</td>
-      <td class="num">${money(d.valorTotal)}</td>
-    </tr>`).join('') + '</tbody></table>';
+  if (esUni) {
+    html += '<table class="datos"><thead><tr><th>Porción</th><th class="num">Cantidad</th><th class="num">₡/unidad</th><th class="num">₡ total</th></tr></thead><tbody>' +
+      (p.destinos||[]).map(d => `<tr>
+        <td>${esc(d.productoEstandarNombre || d.porcionadoNombre)}${d.productoEstandarID ? ' <span style="color:var(--muted);font-size:11px">('+esc(d.productoEstandarID)+')</span>' : ''}</td>
+        <td class="num">${cant(d.numPorciones,0)}</td>
+        <td class="num">${money(d.valorPorcion)}</td>
+        <td class="num">${money(d.valorTotal)}</td>
+      </tr>`).join('') + '</tbody></table>';
+  } else {
+    html += '<table class="datos"><thead><tr><th>Porción</th><th class="num">Cant.</th><th class="num">Peso c/u</th><th class="num">₡/porción</th><th class="num">₡ total</th></tr></thead><tbody>' +
+      (p.destinos||[]).map(d => `<tr>
+        <td>${esc(d.productoEstandarNombre || d.porcionadoNombre)}${d.productoEstandarID ? ' <span style="color:var(--muted);font-size:11px">('+esc(d.productoEstandarID)+')</span>' : ''}</td>
+        <td class="num">${cant(d.numPorciones,0)}</td>
+        <td class="num">${cant(d.pesoPorcion,2)} ${esc(u)}</td>
+        <td class="num">${money(d.valorPorcion)}</td>
+        <td class="num">${money(d.valorTotal)}</td>
+      </tr>`).join('') + '</tbody></table>';
+  }
 
   const movs = (p.destinos||[]).map(d => '+' + cant(d.numPorciones,0) + ' ' + esc(d.productoEstandarNombre||d.porcionadoNombre)).join(' · ');
   const consumos = bases.map(b => '−' + cant(b.peso,2) + ' ' + esc(b.unidad||'') + ' ' + esc(b.nombre)).join(' · ');
