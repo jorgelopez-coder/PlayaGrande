@@ -2277,17 +2277,55 @@ function renderAsociacion(){
 
   const renderFila = ({p,items}) => {
     const abierto = PE_EXP.has(p.id);
-    const costos = items.map(it=>it.costoEstandar).filter(x=>x>0);
-    const prom = costos.length ? costos.reduce((a,c)=>a+c,0)/costos.length : null;
-    const vacio = !items.length && prom == null;  // sin factura asociada y costo en ₡0
     const escId = _jsq(p.id);
+    // Producción interna (porcionados): el costo/u. sale de la CORRIDA de
+    // producción más reciente, NO de facturas/proveedores.
+    const prodCosto = COSTO_PORCION_PE[p.id];
+    const esProduccion = !!prodCosto || (p.categoria||'').trim() === PE_CAT_PRODUCCION;
+    const costosFact = items.map(it=>it.costoEstandar).filter(x=>x>0);
+    const promFact = costosFact.length ? costosFact.reduce((a,c)=>a+c,0)/costosFact.length : null;
+    const prom = esProduccion ? (prodCosto ? prodCosto.costo : null) : promFact;
+    const vacio = !esProduccion && !items.length && prom == null;  // sin factura asociada y costo en ₡0
+    const marcaProd = esProduccion ? ' <span title="Costo definido por la corrida de producción (porcionado)" style="color:var(--muted)">⚙️</span>' : '';
+    const facturasCell = esProduccion
+      ? '<span style="color:var(--muted)" title="El costo sale de las corridas de producción, no de facturas">⚙️ producción</span>'
+      : (items.length?('<b>'+items.length+'</b>'):'<span style="color:var(--red);font-weight:700">0</span>');
     html += `<tr class="${vacio?'as-fila-vacia':''}" style="cursor:pointer" onclick="togglePeExp('${escapeAttr(p.id)}')">
       <td>${abierto?'▾':'▸'}</td>
-      <td style="padding-left:28px"><b>${escHtml(p.nombre)}</b>${vacio?' <span class="as-chip-vacia">⚠ sin factura · ₡0</span>':''}</td>
+      <td style="padding-left:28px"><b>${escHtml(p.nombre)}</b>${marcaProd}${vacio?' <span class="as-chip-vacia">⚠ sin factura · ₡0</span>':''}</td>
       <td>${escHtml(p.unidadEstandar)}</td>
-      <td>${items.length?('<b>'+items.length+'</b>'):'<span style="color:var(--red);font-weight:700">0</span>'}</td>
+      <td>${facturasCell}</td>
       <td><b style="color:var(--green)">${_money(prom)}</b>${prom!=null?` <span style="color:var(--muted)">/${escHtml(p.unidadEstandar)}</span>`:''}</td></tr>`;
     if (abierto){
+      if (esProduccion){
+        if (prodCosto){
+          const fch = String(prodCosto.fecha || '').slice(0,16).replace('T',' ');
+          html += `<tr style="background:rgba(0,0,0,.03)"><td></td><td colspan="4" style="padding:8px">
+            <div style="font-size:12px;color:var(--muted);line-height:1.8">⚙️ <b>Costo desde producción</b> — última corrida (porcionado)<br>
+            <b style="color:var(--green)">${_money(prodCosto.costo)}</b> / ${escHtml(prodCosto.unidad || p.unidadEstandar)}
+            &nbsp;·&nbsp; Proceso <b>${escHtml(prodCosto.procesoID)}</b>${fch?' · '+escHtml(fch):''}${prodCosto.kiosko?' · '+escHtml(prodCosto.kiosko):''}
+            &nbsp;·&nbsp; <a href="produccion.html" style="color:var(--green)" onclick="event.stopPropagation()">Ver en Producción ↗</a></div>
+          </td></tr>`;
+        } else {
+          html += `<tr style="background:rgba(0,0,0,.03)"><td></td><td colspan="4" style="padding:8px">
+            <div style="font-size:12px;color:var(--amber)">Producto de producción interna — todavía sin corridas de producción registradas. El costo aparecerá al registrar un proceso en <a href="produccion.html" style="color:var(--amber)" onclick="event.stopPropagation()">Producción ↗</a>.</div>
+          </td></tr>`;
+        }
+        // Datos viejos: si quedó alguna factura asociada, se lista solo informativa (sin alta manual).
+        items.forEach(it=>{
+          const jj = AS_ROWS.push(it.clave) - 1;
+          const precio = it.costoSugerido || it.precioSinIva || '';
+          const cant = it.cantidadPresentacion || '';
+          const r = _calcCosto(precio||0, cant||null, null);
+          html += `<tr style="background:rgba(0,0,0,.03)"><td></td><td colspan="4">
+            <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:12px;opacity:.75">
+              <span style="min-width:170px"><b>${escHtml(it.proveedor||'—')}</b> · ${escHtml(it.nombreFactura||'')}</span>
+              <span>Costo/u. estándar (factura): <b>${_money(r.ce)}</b></span>
+              <button class="btn-sm" onclick="event.stopPropagation();desasociarItem(${jj})">Quitar</button>
+            </div></td></tr>`;
+        });
+        return;
+      }
       const grupoJs = [];
       items.forEach(it=>{
         const jj = AS_ROWS.push(it.clave) - 1;
