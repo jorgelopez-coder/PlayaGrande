@@ -176,6 +176,7 @@ select{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/
 .tipo-btn.sel-receta{border-color:var(--purple);background:var(--purple-bg);color:var(--purple)}
 .tipo-btn.sel-subreceta{border-color:var(--teal);background:var(--teal-bg);color:var(--teal)}
 .tipo-btn.sel-porcionado{border-color:var(--amber);background:var(--amber-bg);color:var(--amber)}
+.tipo-btn.sel-blue{border-color:var(--blue);background:var(--blue-bg);color:var(--blue)}
 .badge-sub{font-size:10px;padding:2px 6px;border-radius:20px;background:var(--teal-bg);color:var(--teal);font-weight:500}
 .badge-rec{font-size:10px;padding:2px 6px;border-radius:20px;background:var(--purple-bg);color:var(--purple);font-weight:500}
 .badge-por{font-size:10px;padding:2px 6px;border-radius:20px;background:var(--amber-bg);color:var(--amber);font-weight:500}
@@ -883,6 +884,15 @@ select{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/
         <label id="rm-nombre-label">Nombre de la subreceta <span class="req">*</span></label>
         <input type="text" id="rm-nombre" placeholder="ej: Barril IPA Local, Salsa base para ceviche"/>
       </div>
+      <div class="field" id="rm-medida-wrap" style="display:none">
+        <label>¿Cómo se produce? <span class="req">*</span></label>
+        <div class="tipo-strip" style="margin-bottom:.35rem">
+          <button type="button" class="tipo-btn" id="rm-medida-peso-btn" onclick="setMedidaProduccion('peso')">&#9878;&#65039; Peso / Volumen</button>
+          <button type="button" class="tipo-btn" id="rm-medida-unidad-btn" onclick="setMedidaProduccion('unidad')">&#128290; Por unidad</button>
+        </div>
+        <input type="hidden" id="rm-medida" value="peso"/>
+        <div class="field-hint">Peso/Volumen: se produce y porciona por peso o volumen, con merma (ej. res, cerdo, cerveza draft). Por unidad: se compra y porciona por unidad (ej. limones, aguacates).</div>
+      </div>
 
       <div class="field-row">
         <div class="field">
@@ -1468,6 +1478,7 @@ async function cargarMenuRecetas() {
       platoId: r['PlatoId'] || '',
       rendimiento: Number(r['Rendimiento']) || 0,
       unidadRendimiento: r['UnidadRendimiento'] || '',
+      medidaProduccion: (r['MedidaProduccion'] === 'unidad') ? 'unidad' : 'peso',
       ingredientes,
       ingredientesCorruptos: corrupta,
       costoTotal: Number(r['CostoTotal']) || 0,
@@ -2492,6 +2503,7 @@ function duplicarReceta(id) {
       : nombreCopia_(nombreVisibleReceta(r), []),
     rendimiento: r.rendimiento,
     unidadRendimiento: r.unidadRendimiento,
+    medidaProduccion: r.medidaProduccion || 'peso',
     ingredientes: JSON.parse(JSON.stringify(r.ingredientes || []))
   };
   if (r.tipo === 'receta') EDITANDO_RECETA.nombre = '';
@@ -2662,7 +2674,7 @@ function nuevaReceta(tipoDefault, platoIdDefault) {
   const tipo = tipoDefault || 'subreceta';
   EDITANDO_RECETA = {
     id: '', tipo: tipo, nombre: '', platoId: platoIdDefault || '',
-    rendimiento: '', unidadRendimiento: '', ingredientes: [{ tipoFuente:'producto', ref:'', nombre:'', unidad:'', cantidad:'' }]
+    rendimiento: '', unidadRendimiento: '', medidaProduccion: 'peso', ingredientes: [{ tipoFuente:'producto', ref:'', nombre:'', unidad:'', cantidad:'' }]
   };
   abrirModalRecetaConEstado(tipo === 'porcionado' ? 'Nuevo porcionado' : (tipo === 'subreceta' ? 'Nueva subreceta' : 'Nueva receta'), false);
 }
@@ -2685,6 +2697,7 @@ function abrirModalRecetaConEstado(titulo, esEdicion) {
   poblarUnidadesDatalist();
   poblarSelectPlatoReceta();
   setTipoReceta(EDITANDO_RECETA.tipo, true);
+  setMedidaProduccion(EDITANDO_RECETA.medidaProduccion || 'peso');
   document.getElementById('rm-nombre').value = EDITANDO_RECETA.nombre || '';
   renderIngredientesModal();
   recalcularCostoRecetaPreview();
@@ -2715,6 +2728,17 @@ function poblarSelectPlatoReceta() {
     : 'Todos los platos ya tienen una receta enlazada — creá un plato nuevo primero en la tab Platos.';
 }
 
+function setMedidaProduccion(medida) {
+  const m = medida === 'unidad' ? 'unidad' : 'peso';
+  if (EDITANDO_RECETA) EDITANDO_RECETA.medidaProduccion = m;
+  const hid = document.getElementById('rm-medida');
+  if (hid) hid.value = m;
+  const bp = document.getElementById('rm-medida-peso-btn');
+  const bu = document.getElementById('rm-medida-unidad-btn');
+  if (bp) bp.className = 'tipo-btn' + (m === 'peso' ? ' sel-blue' : '');
+  if (bu) bu.className = 'tipo-btn' + (m === 'unidad' ? ' sel-blue' : '');
+}
+
 function setTipoReceta(tipo, sinTocarPlato) {
   EDITANDO_RECETA.tipo = tipo;
   document.getElementById('rm-tipo').value = tipo;
@@ -2723,6 +2747,8 @@ function setTipoReceta(tipo, sinTocarPlato) {
   document.getElementById('rm-tipo-porcionado-btn').className = 'tipo-btn' + (tipo==='porcionado' ? ' sel-porcionado' : '');
   document.getElementById('rm-plato-wrap').style.display = tipo === 'receta' ? '' : 'none';
   document.getElementById('rm-nombre-wrap').style.display = tipo === 'receta' ? 'none' : '';
+  const medidaWrap = document.getElementById('rm-medida-wrap');
+  if (medidaWrap) medidaWrap.style.display = tipo === 'receta' ? 'none' : '';
   const lblNombre = document.getElementById('rm-nombre-label');
   if (lblNombre) lblNombre.innerHTML = (tipo === 'porcionado' ? 'Nombre del porcionado' : 'Nombre de la subreceta') + ' <span class="req">*</span>';
   if (!sinTocarPlato && tipo !== 'receta') EDITANDO_RECETA.platoId = '';
@@ -2963,6 +2989,7 @@ async function guardarReceta() {
       modulo: 'menu_receta_guardar',
       id: EDITANDO_RECETA.id,
       tipo, platoId, nombre, rendimiento, unidadRendimiento,
+      medidaProduccion: (document.getElementById('rm-medida').value === 'unidad') ? 'unidad' : 'peso',
       ingredientes: ingredientesValidos
     });
     showToast('Receta guardada ✓' + (result.ingredientesSinCosto && result.ingredientesSinCosto.length ? ' (⚠ sin costear: ' + result.ingredientesSinCosto.join(', ') + ')' : ''), result.ingredientesSinCosto && result.ingredientesSinCosto.length ? 'error' : 'success');
