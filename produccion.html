@@ -270,6 +270,11 @@ input[type=number]::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
 .bc-tabla{margin:4px 0 6px;font-size:11.5px;background:var(--surface);border:1px solid var(--border);border-radius:8px;overflow:hidden}
 .bc-tabla th{padding:.4rem .6rem}
 .bc-tabla td{padding:.35rem .6rem}
+.bc-ayuda{font-size:11px;color:var(--muted);padding:2px 2px 4px}
+.bc-ck{width:26px;text-align:center}
+.bc-tabla tr.bc-sel td{background:rgba(59,130,246,.12)}
+.base-facturas{font-size:11.5px;color:var(--muted);margin:-2px 0 6px;display:flex;flex-wrap:wrap;align-items:center;gap:4px}
+.fac-chip{background:var(--surface);border:1px solid var(--border);border-radius:999px;padding:1px 8px;color:var(--text);font-family:var(--font-m)}
 @media(max-width:640px){.base-row{grid-template-columns:1fr 1fr auto}.base-head{display:none}}
 </style>
 
@@ -469,7 +474,7 @@ function sesionNombre() {
 // ── ESTADO ────────────────────────────────────────────────────────
 let CAT = { base: [], porcionados: [], config: {} };
 let KIOSKOS = [];
-let BASES = [{ ref:'', nombre:'', unidad:'', peso:'', costoU:'', valor:'' }]; // productos base (mezcla)
+let BASES = [{ ref:'', nombre:'', unidad:'', peso:'', costoU:'', valor:'', comprasSel:[], facturas:[] }]; // productos base (mezcla)
 let COMPRAS_BASE = {};  // ref@@kioskoClave -> { estado, lista, error } — últimas compras por base y kiosko
 let MEDIDA = 'peso';   // 'peso' = peso bruto + merma | 'unidades' = compra/porcionado por unidad
 let DEST = [{ porId: '', num: '', peso: '' }];  // porciones destino (porId = índice en CAT.porcionados)
@@ -613,6 +618,7 @@ function renderBases() {
       (b.sinCosto ? '<span style="color:var(--amber)">Unidad: ' + esc(unidad) + ' · sin costo en el Maestro, ponelo a mano</span>'
                   : 'Unidad: ' + esc(unidad) + ' · Maestro: ' + money(b.costoU));
     const comprasHtml = b.ref ? bloqueComprasBase(b, i) : '';
+    // chipFacturas() se usa en la plantilla de abajo
     return `
     <div class="base-item">
     <div class="base-row">
@@ -623,6 +629,7 @@ function renderBases() {
       <input type="number" min="0" step="any" placeholder="Valor" value="${esc(b.valor)}" oninput="BASES[${i}].valor=this.value;BASES[${i}].valorManual=true;recalcularProceso()"/>
       <button class="btn-x" onclick="quitarBase(${i})" ${BASES.length<=1?'disabled':''} title="Quitar">✕</button>
     </div>
+    ${chipFacturas(b, i)}
     ${comprasHtml}
     </div>`;
   }).join('');
@@ -637,10 +644,11 @@ function alElegirBase(i, val) {
   } else {
     b.ref = ''; b.nombre = ''; b.unidad = ''; b.costoU = ''; b.sinCosto = false;
   }
+  b.comprasSel = []; b.facturas = [];
   b.comprasAbierto = false;
   renderBases();
 }
-function agregarBase() { BASES.push({ ref:'', nombre:'', unidad:'', peso:'', costoU:'', valor:'' }); renderBases(); }
+function agregarBase() { BASES.push({ ref:'', nombre:'', unidad:'', peso:'', costoU:'', valor:'', comprasSel:[], facturas:[] }); renderBases(); }
 function quitarBase(i) { if (BASES.length <= 1) return; BASES.splice(i, 1); renderBases(); }
 function unidadComunBases() {
   const us = BASES.filter(b => b.ref && n(b.peso) > 0).map(b => (b.unidad || 'unidad'));
@@ -657,7 +665,7 @@ function bloqueComprasBase(b, i) {
   const etiqueta = kioskoTxt ? ('\u00daltimas compras \u00b7 ' + esc(kioskoTxt)) : '\u00daltimas compras';
   return `<div class="base-compras">
     <button type="button" class="link-compras" onclick="toggleComprasBase(${i})">${abierto ? '\u25be' : '\u25b8'} ${etiqueta}</button>
-    ${abierto ? contenidoComprasBase(COMPRAS_BASE[claveCompras(b.ref)]) : ''}
+    ${abierto ? contenidoComprasBase(COMPRAS_BASE[claveCompras(b.ref)], i) : ''}
   </div>`;
 }
 function toggleComprasBase(i) {
@@ -686,22 +694,80 @@ function alCambiarKiosko(){
   BASES.forEach(function(b){ if (b && b.ref && b.comprasAbierto) cargarComprasBase(b.ref, b.nombre); });
   renderBases();
 }
-function contenidoComprasBase(estado) {
+// Firma estable de una línea de compra (sobrevive recargas por kiosko).
+function firmaCompra(c) {
+  return [c.factura || '', c.fecha || '', c.producto || '', c.cantidad, c.precioUnitario].join('|');
+}
+function contenidoComprasBase(estado, i) {
   if (!estado || estado.estado === 'cargando') return '<div class="bc-nota">Cargando\u2026</div>';
   if (estado.estado === 'error') return '<div class="bc-nota bc-err">' + esc(estado.error || 'Error') + '</div>';
   const lista = estado.lista || [];
   if (!lista.length) return '<div class="bc-nota">Sin compras registradas para este producto.</div>';
-  return '<table class="datos bc-tabla"><thead><tr>' +
-    '<th>Fecha</th><th>Proveedor</th><th>Producto</th><th class="num">Cantidad</th><th class="num">Precio u.</th>' +
+  const b = BASES[i] || {};
+  const sel = Array.isArray(b.comprasSel) ? b.comprasSel : [];
+  return '<div class="bc-ayuda">Marc\u00e1 una o varias compras para asociarlas al proceso: se cargan el ' +
+    (esUnidades() ? 'n\u00famero de unidades' : 'peso bruto') + ' y el costo/u (pod\u00e9s editarlos luego).</div>' +
+    '<table class="datos bc-tabla"><thead><tr>' +
+    '<th class="bc-ck"></th><th>Fecha</th><th>Factura</th><th>Proveedor</th><th>Producto</th><th class="num">Cantidad</th><th class="num">Precio u.</th>' +
     '</tr></thead><tbody>' +
     lista.map(function (c) {
+      const firma = firmaCompra(c);
+      const marcado = sel.indexOf(firma) >= 0;
       const sim = c.moneda === 'USD' ? '$' : '\u20a1';
       const precio = sim + n(c.precioUnitario).toLocaleString('es-CR', { maximumFractionDigits: 2 });
       const cantTxt = cant(c.cantidad, 2) + (c.unidad ? ' ' + esc(c.unidad) : '');
-      return '<tr><td>' + esc(c.fecha || '\u2014') + '</td><td>' + esc(c.proveedor || '\u2014') +
+      return '<tr class="' + (marcado ? 'bc-sel' : '') + '">' +
+             '<td class="bc-ck"><input type="checkbox" ' + (marcado ? 'checked' : '') +
+             ' onchange="toggleCompraSel(' + i + ',\'' + esc(firma).replace(/'/g, "&#39;") + '\',this.checked)"></td>' +
+             '<td>' + esc(c.fecha || '\u2014') + '</td><td>' + esc(c.factura || '\u2014') +
+             '</td><td>' + esc(c.proveedor || '\u2014') +
              '</td><td>' + esc(c.producto || '\u2014') + '</td><td class="num">' + cantTxt +
              '</td><td class="num">' + precio + '</td></tr>';
     }).join('') + '</tbody></table>';
+}
+// Chip con las facturas asociadas a la base (trazabilidad).
+function chipFacturas(b, i) {
+  const facs = (b && Array.isArray(b.facturas)) ? b.facturas : [];
+  if (!facs.length) return '';
+  return '<div class="base-facturas">\ud83d\udd17 Facturas asociadas: ' +
+    facs.map(function (x) { return '<span class="fac-chip">' + esc(x) + '</span>'; }).join(' ') +
+    ' <button type="button" class="link-compras" onclick="limpiarSeleccionCompras(' + i + ')">quitar</button></div>';
+}
+// Alterna una línea de compra en la selección de la base y recalcula peso/costo.
+function toggleCompraSel(i, firma, on) {
+  const b = BASES[i]; if (!b || !b.ref) return;
+  b.comprasSel = Array.isArray(b.comprasSel) ? b.comprasSel.slice() : [];
+  const pos = b.comprasSel.indexOf(firma);
+  if (on && pos < 0) b.comprasSel.push(firma);
+  if (!on && pos >= 0) b.comprasSel.splice(pos, 1);
+  aplicarSeleccionCompras(i);
+  renderBases();
+}
+function limpiarSeleccionCompras(i) {
+  const b = BASES[i]; if (!b) return;
+  b.comprasSel = []; b.facturas = [];
+  renderBases();
+}
+// A partir de las compras marcadas: peso bruto = \u03a3 cantidad, costo/u =
+// promedio ponderado (\u03a3 valor / \u03a3 cantidad); deja el valor en auto y
+// guarda las facturas \u00fanicas para trazabilidad. Los campos quedan editables.
+function aplicarSeleccionCompras(i) {
+  const b = BASES[i]; if (!b) return;
+  const est = COMPRAS_BASE[claveCompras(b.ref)];
+  const lista = (est && est.lista) || [];
+  const marcados = lista.filter(function (c) { return (b.comprasSel || []).indexOf(firmaCompra(c)) >= 0; });
+  if (!marcados.length) { b.facturas = []; return; }
+  let peso = 0, valor = 0; const facs = [];
+  marcados.forEach(function (c) {
+    const q = n(c.cantidad), pu = n(c.precioUnitario);
+    peso += q; valor += q * pu;
+    const fac = (c.factura || '').toString().trim();
+    if (fac && facs.indexOf(fac) < 0) facs.push(fac);
+  });
+  b.peso = peso ? (Math.round(peso * 10000) / 10000) : b.peso;
+  b.costoU = peso > 0 ? (Math.round((valor / peso) * 10000) / 10000) : b.costoU;
+  b.valorManual = false;   // valor se recalcula como peso \u00d7 costo/u
+  b.facturas = facs;
 }
 
 // ── PORCIONES DESTINO (dinámicas) ─────────────────────────────────
@@ -975,7 +1041,8 @@ async function guardarProceso() {
     if (!b.ref || peso <= 0) return;
     bases.push({
       ref: b.ref, nombre: b.nombre, unidad: b.unidad || 'g',
-      costoUnitario: n(b.costoU), peso: peso, valor: n(b.valor)
+      costoUnitario: n(b.costoU), peso: peso, valor: n(b.valor),
+      facturas: Array.isArray(b.facturas) ? b.facturas : []
     });
   });
   if (!bases.length) return showToast(esUnidades() ? 'Agregá al menos un producto base con cantidad.' : 'Agregá al menos un producto base con peso bruto.', 'error');
@@ -1088,7 +1155,7 @@ function abrirProceso(i) {
   const encBase = esUni ? 'Unidades' : 'Peso bruto';
   let html = '<div class="seccion-titulo">Producto' + (bases.length > 1 ? 's' : '') + ' base</div>';
   html += '<table class="datos"><thead><tr><th>Producto</th><th class="num">' + encBase + '</th><th class="num">Costo/u</th><th class="num">Valor</th></tr></thead><tbody>' +
-    bases.map(b => `<tr><td>${esc(b.nombre)}</td><td class="num">${cant(b.peso,2)} ${esc(b.unidad||'')}</td><td class="num">${money(b.costoUnitario)}</td><td class="num">${money(b.valor)}</td></tr>`).join('') +
+    bases.map(b => { const fac = (b.facturas && b.facturas.length) ? `<br><span class="prod-detalle">\ud83d\udd17 Fact.: ${esc(b.facturas.join(', '))}</span>` : ''; return `<tr><td>${esc(b.nombre)}${fac}</td><td class="num">${cant(b.peso,2)} ${esc(b.unidad||'')}</td><td class="num">${money(b.costoUnitario)}</td><td class="num">${money(b.valor)}</td></tr>`; }).join('') +
     (bases.length > 1 ? `<tr><td style="font-weight:700">Total</td><td class="num"></td><td class="num"></td><td class="num" style="font-weight:700">${money(p.valorBruto)}</td></tr>` : '') +
     '</tbody></table>';
   if (esUni) {
