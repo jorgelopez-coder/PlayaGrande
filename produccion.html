@@ -247,6 +247,7 @@ input[type=number]::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
 .dest-principal{display:flex;align-items:center;font-weight:600;font-size:13px;min-height:38px;padding:0 2px}
 @media(max-width:640px){.dest-row{grid-template-columns:1fr 1fr auto}.dest-row .dest-valor{grid-column:1/-1}}
 .dest-row.med-u{grid-template-columns:1.5fr 1fr 1.4fr auto}
+.dest-row.med-sub{grid-template-columns:1.5fr 1.4fr 1.4fr auto}
 .seg-group{display:inline-flex;border:1px solid var(--border);border-radius:9px;overflow:hidden;background:var(--surface)}
 .seg{border:none;background:transparent;color:var(--muted);padding:8px 18px;cursor:pointer;font-size:13px;font-family:var(--font-b);font-weight:600}
 .seg+.seg{border-left:1px solid var(--border)}
@@ -334,14 +335,14 @@ input[type=number]::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
 
     <div class="seccion">
       <div class="seccion-titulo">Porciones generadas</div>
-      <p class="field-hint" style="margin-bottom:10px">
+      <p class="field-hint" style="margin-bottom:10px" id="pr-dest-hint">
         La primera fila es la <b>porción principal</b> que elegiste arriba. Podés agregar
         <b>más porciones destino</b> del mismo bruto (ej. filete + recorte); el valor bruto
         se reparte entre todas proporcional al peso que consume cada una.
       </p>
       <div id="pr-dest-head" style="margin-bottom:6px;color:var(--muted);font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.04em"></div>
       <div id="pr-destinos"></div>
-      <button class="btn-sm" onclick="agregarDestino()">+ Agregar porción destino</button>
+      <button class="btn-sm" id="pr-add-destino" onclick="agregarDestino()">+ Agregar porción destino</button>
     </div>
 
     <!-- resumen vivo del rendimiento -->
@@ -716,6 +717,12 @@ function opcionesPorcionado(sel) {
     grupo('Porciones', 'porcionado') + grupo('Subrecetas', 'subreceta');
 }
 function esUnidades() { return MEDIDA === 'unidades'; }
+function principalEsSubreceta() {
+  const d0 = DEST[0];
+  if (!d0 || d0.porId === '' || d0.porId == null) return false;
+  const p = CAT.porcionados[+d0.porId];
+  return !!(p && (p.tipo || 'porcionado') === 'subreceta');
+}
 function setMedida(m) {
   MEDIDA = (m === 'unidades') ? 'unidades' : 'peso';
   const grp = document.getElementById('pr-medida-toggle');
@@ -727,10 +734,18 @@ function setMedida(m) {
 }
 function renderDestHead() {
   const c = document.getElementById('pr-dest-head'); if (!c) return;
-  const cols = esUnidades() ? '1.5fr 1fr 1.4fr auto' : '1.5fr .8fr .9fr 1.4fr auto';
-  const spans = esUnidades()
-    ? '<span>Porción destino</span><span>Cantidad producida</span><span>Valor</span><span></span>'
-    : '<span>Porción destino</span><span>Porciones</span><span>Peso c/u</span><span>Valor</span><span></span>';
+  const sub = principalEsSubreceta();
+  let cols, spans;
+  if (sub && !esUnidades()) {
+    cols = '1.5fr 1.4fr 1.4fr auto';
+    spans = '<span>Subreceta</span><span>Peso/Volumen total generado</span><span>Valor</span><span></span>';
+  } else if (esUnidades()) {
+    cols = '1.5fr 1fr 1.4fr auto';
+    spans = '<span>Porción destino</span><span>Cantidad producida</span><span>Valor</span><span></span>';
+  } else {
+    cols = '1.5fr .8fr .9fr 1.4fr auto';
+    spans = '<span>Porción destino</span><span>Porciones</span><span>Peso c/u</span><span>Valor</span><span></span>';
+  }
   c.innerHTML = `<div style="display:grid;grid-template-columns:${cols};gap:8px;width:100%">${spans}</div>`;
 }
 function nombrePorcionado(porId) {
@@ -758,19 +773,30 @@ function aplicarMedidaDesdeFicha(porId) {
   setMedida(medida);   // setMedida repinta bases y destinos
 }
 function renderDestinos() {
+  const sub = principalEsSubreceta();
+  if (sub && DEST.length > 1) DEST = [DEST[0]];
   renderDestHead();
   poblarPrincipal();
+  const addBtn = document.getElementById('pr-add-destino');
+  if (addBtn) addBtn.style.display = sub ? 'none' : '';
+  const hint = document.getElementById('pr-dest-hint');
+  if (hint) hint.innerHTML = sub
+    ? 'Esta subreceta rinde un total. Registrá el <b>peso o volumen total generado</b>; el costo por unidad sale del valor bruto ÷ total.'
+    : 'La primera fila es la <b>porción principal</b> que elegiste arriba. Podés agregar <b>más porciones destino</b> del mismo bruto (ej. filete + recorte); el valor bruto se reparte entre todas proporcional al peso que consume cada una.';
   const c = document.getElementById('pr-destinos');
   if (!c) return;
   const uni = esUnidades();
   c.innerHTML = DEST.map((d, i) => {
-    const cantInput = `<input type="number" min="0" step="any" placeholder="${uni?'Cantidad':'Porciones'}" value="${esc(d.num)}" oninput="DEST[${i}].num=this.value;recalcularProceso()"/>`;
-    const pesoInput = uni ? '' : `<input type="number" min="0" step="any" placeholder="Peso c/u" value="${esc(d.peso)}" oninput="DEST[${i}].peso=this.value;recalcularProceso()"/>`;
+    const totalSub = sub && !uni;
+    const cantPh = totalSub ? 'Peso/Volumen total generado' : (uni ? 'Cantidad' : 'Porciones');
+    const cantInput = `<input type="number" min="0" step="any" placeholder="${cantPh}" value="${esc(d.num)}" oninput="DEST[${i}].num=this.value;recalcularProceso()"/>`;
+    const pesoInput = (uni || totalSub) ? '' : `<input type="number" min="0" step="any" placeholder="Peso c/u" value="${esc(d.peso)}" oninput="DEST[${i}].peso=this.value;recalcularProceso()"/>`;
     const nombreCell = (i === 0)
       ? `<div class="dest-principal">${d.porId !== '' ? '★ ' + nombrePorcionado(d.porId) : '<span style=\'color:var(--muted);font-weight:400\'>Elegí la porción principal arriba ↑</span>'}</div>`
       : `<select onchange="DEST[${i}].porId=this.value;recalcularProceso()">${opcionesPorcionado(d.porId)}</select>`;
+    const rowCls = uni ? ' med-u' : (totalSub ? ' med-sub' : '');
     return `
-    <div class="dest-row${uni?' med-u':''}">
+    <div class="dest-row${rowCls}">
       ${nombreCell}
       ${cantInput}${pesoInput}
       <div class="dest-valor" id="dest-valor-${i}">—</div>
@@ -802,12 +828,13 @@ function recalcularProceso() {
   const costoEfectivo = pesoBruto > 0 ? valorBruto / pesoBruto : 0;
 
   const uni = esUnidades();
+  const sub = principalEsSubreceta();
 
   // 2) total porcionado: por peso (num×peso) o por cantidad producida (num)
   let sumaW = 0;
   DEST.forEach(d => {
     const por = CAT.porcionados[+d.porId];
-    const num = n(d.num), pp = uni ? 1 : n(d.peso);
+    const num = n(d.num), pp = (uni || sub) ? 1 : n(d.peso);
     if (por && num > 0 && pp > 0) { sumaW += num * pp; }
   });
 
@@ -816,7 +843,7 @@ function recalcularProceso() {
     const cell = document.getElementById('dest-valor-' + i);
     if (!cell) return;
     const por = CAT.porcionados[+d.porId];
-    const num = n(d.num), pp = uni ? 1 : n(d.peso);
+    const num = n(d.num), pp = (uni || sub) ? 1 : n(d.peso);
     if (!por || num <= 0 || pp <= 0) { cell.textContent = '—'; return; }
     const w = num * pp;
     const valorTotal = sumaW > 0 ? round2(valorBruto * (w / sumaW)) : 0;
@@ -847,7 +874,7 @@ function recalcularProceso() {
   document.getElementById('pr-resumen').innerHTML = [
     ['Valor bruto', money(valorBruto)],
     ['Productos base', basesValidas ? cant(basesValidas, 0) : '—'],
-    ['Porcionado', pesoBruto ? cant(sumaW, 1) + (unidad ? ' ' + unidad : '') : '—'],
+    [sub ? 'Total generado' : 'Porcionado', pesoBruto ? cant(sumaW, 1) + (unidad ? ' ' + unidad : '') : '—'],
     ['Rendimiento', pesoBruto ? cant(rendPct, 1) + '%' : '—'],
     ['Merma', pesoBruto ? cant(mermaPct, 1) + '%' : '—']
   ].map(x => `<div class="resumen-item"><div class="resumen-lbl">${x[0]}</div><div class="resumen-val">${x[1]}</div></div>`).join('');
@@ -954,10 +981,11 @@ async function guardarProceso() {
   if (!bases.length) return showToast(esUnidades() ? 'Agregá al menos un producto base con cantidad.' : 'Agregá al menos un producto base con peso bruto.', 'error');
 
   const uni = esUnidades();
+  const sub = principalEsSubreceta();
   const destinos = [];
   DEST.forEach(d => {
     const por = CAT.porcionados[+d.porId];
-    const num = n(d.num), pp = uni ? 1 : n(d.peso);
+    const num = n(d.num), pp = (uni || sub) ? 1 : n(d.peso);
     if (!por || num <= 0 || pp <= 0) return;
     destinos.push({
       porcionadoID: por.id, porcionadoNombre: por.nombre,
@@ -965,14 +993,14 @@ async function guardarProceso() {
       numPorciones: num, pesoPorcion: pp
     });
   });
-  if (!destinos.length) return showToast(uni ? 'Agregá al menos una porción con cantidad producida.' : 'Agregá al menos una porción destino válida (porción, cantidad y peso).', 'error');
+  if (!destinos.length) return showToast(uni ? 'Agregá al menos una porción con cantidad producida.' : (sub ? 'Agregá el peso o volumen total generado.' : 'Agregá al menos una porción destino válida (porción, cantidad y peso).'), 'error');
 
   const btn = document.getElementById('btn-guardar-proceso');
   btn.disabled = true; btn.textContent = 'Guardando…';
   const payload = {
     accion: 'proceso_guardar', clienteToken: uuid(), usuario: sesionNombre(),
     fechaHora: v('pr-fecha'), kiosko: v('pr-kiosko'),
-    medida: MEDIDA,
+    medida: (sub && !uni) ? 'subreceta' : MEDIDA,
     bases: bases,
     destinos: destinos, foto: fotoBase64, nota: v('pr-nota')
   };
@@ -1024,6 +1052,7 @@ function renderProcesos() {
       : '<span class="pill terminado">Registrado</span>';
     const u = p.baseUnidad || '';
     const esUni = p.medida === 'unidades';
+    const esSub = p.medida === 'subreceta';
     const mermaMetric = esUni
       ? `<div class="lote-metric"><div class="lote-metric-lbl">Medida</div><div class="lote-metric-val">Unidades</div></div>`
       : `<div class="lote-metric"><div class="lote-metric-lbl">Merma</div><div class="lote-metric-val ${p.mermaPct>15?'val-bad':(p.mermaPct>8?'val-warn':'val-ok')}">${cant(p.mermaPct,1)}%</div></div>`;
@@ -1037,7 +1066,9 @@ function renderProcesos() {
         <div class="lote-metric"><div class="lote-metric-lbl">Fecha</div><div class="lote-metric-val">${esc(fechaCortaHora(p.fechaHora))}</div></div>
         <div class="lote-metric"><div class="lote-metric-lbl">Kiosko</div><div class="lote-metric-val" style="font-family:var(--font-b)">${esc(p.kiosko)}</div></div>
         <div class="lote-metric"><div class="lote-metric-lbl">Bruto</div><div class="lote-metric-val">${cant(p.pesoBruto,1)} ${esc(u)}</div></div>
-        <div class="lote-metric"><div class="lote-metric-lbl">Porciones</div><div class="lote-metric-val">${cant(totalPorciones(p),0)}</div></div>
+        ${esSub
+          ? `<div class="lote-metric"><div class="lote-metric-lbl">Total gen.</div><div class="lote-metric-val">${cant(totalPorciones(p),1)} ${esc(u)}</div></div>`
+          : `<div class="lote-metric"><div class="lote-metric-lbl">Porciones</div><div class="lote-metric-val">${cant(totalPorciones(p),0)}</div></div>`}
         ${mermaMetric}
       </div>
     </div>`;
@@ -1050,6 +1081,7 @@ function abrirProceso(i) {
   document.getElementById('m-sub').textContent = p.procesoID + ' · ' + fechaCortaHora(p.fechaHora) + ' · ' + p.kiosko;
   const u = p.baseUnidad || '';
   const esUni = p.medida === 'unidades';
+  const esSub = p.medida === 'subreceta';
 
   const bases = (p.bases && p.bases.length) ? p.bases
     : [{ nombre: p.baseNombre, unidad: p.baseUnidad, peso: p.pesoBruto, costoUnitario: p.costoUnitarioBruto, valor: p.valorBruto }];
@@ -1066,17 +1098,28 @@ function abrirProceso(i) {
       ['Costo por unidad', money(costoUnidad)]
     ].map(f => `<tr><td style="color:var(--muted)">${f[0]}</td><td class="num" style="font-weight:700">${f[1]}</td></tr>`).join('') + '</tbody></table>';
   } else {
-    html += '<table class="datos" style="margin-top:1rem"><tbody>' + [
-      ['Peso porcionado', cant(p.pesoPorcionado, 2) + ' ' + esc(u)],
+    const resumenRows = [
+      [esSub ? 'Total generado' : 'Peso porcionado', cant(p.pesoPorcionado, 2) + ' ' + esc(u)],
       ['Peso de merma', cant(p.pesoMerma, 2) + ' ' + esc(u)],
       ['Valor de merma (informativo)', money(p.valorMerma)],
       ['Merma %', cant(p.mermaPct, 1) + '%']
-    ].map(f => `<tr><td style="color:var(--muted)">${f[0]}</td><td class="num" style="font-weight:700">${f[1]}</td></tr>`).join('') + '</tbody></table>';
+    ];
+    if (esSub) resumenRows.splice(1, 0, ['Costo por ' + esc(u || 'unidad'), money(p.pesoPorcionado > 0 ? p.valorBruto / p.pesoPorcionado : 0)]);
+    html += '<table class="datos" style="margin-top:1rem"><tbody>' +
+      resumenRows.map(f => `<tr><td style="color:var(--muted)">${f[0]}</td><td class="num" style="font-weight:700">${f[1]}</td></tr>`).join('') + '</tbody></table>';
   }
 
   // destinos
-  html += '<div class="seccion-titulo" style="margin-top:1.25rem">Porciones generadas</div>';
-  if (esUni) {
+  html += '<div class="seccion-titulo" style="margin-top:1.25rem">' + (esSub ? 'Subreceta generada' : 'Porciones generadas') + '</div>';
+  if (esSub) {
+    html += '<table class="datos"><thead><tr><th>Subreceta</th><th class="num">Total generado</th><th class="num">₡/' + esc(u || 'u') + '</th><th class="num">₡ total</th></tr></thead><tbody>' +
+      (p.destinos||[]).map(d => `<tr>
+        <td>${esc(d.productoEstandarNombre || d.porcionadoNombre)}${d.productoEstandarID ? ' <span style="color:var(--muted);font-size:11px">('+esc(d.productoEstandarID)+')</span>' : ''}</td>
+        <td class="num">${cant(d.numPorciones,2)} ${esc(u)}</td>
+        <td class="num">${money(d.valorPorcion)}</td>
+        <td class="num">${money(d.valorTotal)}</td>
+      </tr>`).join('') + '</tbody></table>';
+  } else if (esUni) {
     html += '<table class="datos"><thead><tr><th>Porción</th><th class="num">Cantidad</th><th class="num">₡/unidad</th><th class="num">₡ total</th></tr></thead><tbody>' +
       (p.destinos||[]).map(d => `<tr>
         <td>${esc(d.productoEstandarNombre || d.porcionadoNombre)}${d.productoEstandarID ? ' <span style="color:var(--muted);font-size:11px">('+esc(d.productoEstandarID)+')</span>' : ''}</td>
@@ -1095,7 +1138,7 @@ function abrirProceso(i) {
       </tr>`).join('') + '</tbody></table>';
   }
 
-  const movs = (p.destinos||[]).map(d => '+' + cant(d.numPorciones,0) + ' ' + esc(d.productoEstandarNombre||d.porcionadoNombre)).join(' · ');
+  const movs = (p.destinos||[]).map(d => '+' + cant(d.numPorciones, esSub?2:0) + (esSub ? ' ' + esc(u) : '') + ' ' + esc(d.productoEstandarNombre||d.porcionadoNombre)).join(' · ');
   const consumos = bases.map(b => '−' + cant(b.peso,2) + ' ' + esc(b.unidad||'') + ' ' + esc(b.nombre)).join(' · ');
   html += `<div class="aviso info" style="margin-top:1rem"><span>Movió inventario en <b>${esc(p.kiosko)}</b>: ${consumos} · ${movs}.</span></div>`;
   if (p.nota) html += '<div class="field" style="margin-top:1rem"><label>Nota</label><div class="field-hint">' + esc(p.nota) + '</div></div>';
