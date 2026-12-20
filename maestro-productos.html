@@ -2065,18 +2065,27 @@ async function asociarSeleccionadas(){
   if (!peId){ showToast('Elegí el producto estándar', 'error'); return; }
   const claves = [...SA_SEL];
   if (!claves.length){ showToast('No hay facturas seleccionadas', 'error'); return; }
+  // Rescata la cantidad/precio escritos por línea (inputs de las filas visibles)
+  // para que el lote NO pierda la cantidad ingresada por el usuario.
+  const idxPorClave = {}; SA_ROWS.forEach((c,i)=>{ if (c!=null) idxPorClave[c]=i; });
+  const items = claves.map(c => {
+    const i = idxPorClave[c];
+    if (i == null) return { clave: c };           // no visible: el backend conserva su cantidad actual
+    const precio = _vnum('sa-pr-'+i); const cantidad = _vnum('sa-cn-'+i);
+    return { clave: c, precio: precio==null?'':precio, cantidad: cantidad==null?'':cantidad };
+  });
   const btn = document.getElementById('btn-sa-asociar');
   if (btn){ btn.disabled = true; btn.textContent = '✓ Asociando…'; }
   try {
     let asociados = 0;
     try {
       // Vía rápida: una sola llamada (requiere backend con 'maestro_asociar_pe_lote').
-      const r = await postAP({ modulo:'maestro_asociar_pe_lote', claves: claves, pe_id: peId });
+      const r = await postAP({ modulo:'maestro_asociar_pe_lote', claves: claves, items: items, pe_id: peId });
       asociados = (r && r.asociados) || claves.length;
     } catch (eLote){
       // Backend viejo sin lote: asociar una por una con la acción que sí está desplegada.
-      for (const c of claves){
-        try { await postAP({ modulo:'maestro_asociar_pe', clave: c, pe_id: peId, conversion: '' }); asociados++; }
+      for (const it of items){
+        try { await postAP({ modulo:'maestro_asociar_pe', clave: it.clave, pe_id: peId, precio: it.precio, cantidad: it.cantidad, conversion: '' }); asociados++; }
         catch (e1){}
       }
       if (!asociados) throw eLote;
