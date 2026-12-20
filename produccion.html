@@ -284,7 +284,7 @@ input[type=number]::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
       </div>
       <div class="field">
         <label for="pr-kiosko">Kiosko<span class="req">*</span></label>
-        <select id="pr-kiosko"><option value="" disabled selected>Cargando kioskos…</option></select>
+        <select id="pr-kiosko" onchange="alCambiarKiosko()"><option value="" disabled selected>Cargando kioskos…</option></select>
         <div class="field-hint">Donde se descuenta el bruto y se registran las porciones.</div>
       </div>
     </div>
@@ -443,7 +443,7 @@ function sesionNombre() {
 let CAT = { base: [], porcionados: [], config: {} };
 let KIOSKOS = [];
 let BASES = [{ ref:'', nombre:'', unidad:'', peso:'', costoU:'', valor:'' }]; // productos base (mezcla)
-let COMPRAS_BASE = {};  // ref -> { estado, lista, error } — últimas compras por base
+let COMPRAS_BASE = {};  // ref@@kioskoClave -> { estado, lista, error } — últimas compras por base y kiosko
 let DEST = [{ porId: '', num: '', peso: '' }];  // porciones destino (porId = índice en CAT.porcionados)
 let fotoBase64 = null;
 let PROCESOS = [];
@@ -621,11 +621,15 @@ function unidadComunBases() {
 }
 
 // ── ÚLTIMAS COMPRAS DEL PRODUCTO BASE ─────────────────────────────
+function kioskoTrabajo(){ return v('pr-kiosko') || ''; }
+function claveCompras(ref){ return (ref||'') + '@@' + claveNorm(kioskoTrabajo()); }
 function bloqueComprasBase(b, i) {
   const abierto = !!b.comprasAbierto;
+  const kioskoTxt = kioskoTrabajo();
+  const etiqueta = kioskoTxt ? ('\u00daltimas compras \u00b7 ' + esc(kioskoTxt)) : '\u00daltimas compras';
   return `<div class="base-compras">
-    <button type="button" class="link-compras" onclick="toggleComprasBase(${i})">${abierto ? '\u25be' : '\u25b8'} \u00daltimas compras</button>
-    ${abierto ? contenidoComprasBase(COMPRAS_BASE[b.ref]) : ''}
+    <button type="button" class="link-compras" onclick="toggleComprasBase(${i})">${abierto ? '\u25be' : '\u25b8'} ${etiqueta}</button>
+    ${abierto ? contenidoComprasBase(COMPRAS_BASE[claveCompras(b.ref)]) : ''}
   </div>`;
 }
 function toggleComprasBase(i) {
@@ -635,17 +639,23 @@ function toggleComprasBase(i) {
   else renderBases();
 }
 async function cargarComprasBase(ref, nombre) {
-  const cache = COMPRAS_BASE[ref];
+  const clave = claveCompras(ref);
+  const cache = COMPRAS_BASE[clave];
   if (cache && cache.estado === 'ok') { renderBases(); return; }
-  COMPRAS_BASE[ref] = { estado: 'cargando', lista: [] };
+  COMPRAS_BASE[clave] = { estado: 'cargando', lista: [] };
   renderBases();
   try {
-    const data = await apiGet({ accion: 'compras_base', nombre: nombre });
+    const data = await apiGet({ accion: 'compras_base', nombre: nombre, kiosko: kioskoTrabajo() });
     if (!data.ok) throw new Error(data.error || 'No se pudieron cargar las compras');
-    COMPRAS_BASE[ref] = { estado: 'ok', lista: data.compras || [] };
+    COMPRAS_BASE[clave] = { estado: 'ok', lista: data.compras || [] };
   } catch (e) {
-    COMPRAS_BASE[ref] = { estado: 'error', lista: [], error: e.message };
+    COMPRAS_BASE[clave] = { estado: 'error', lista: [], error: e.message };
   }
+  renderBases();
+}
+// Al cambiar el kiosko del proceso, recargar las compras abiertas para ese kiosko.
+function alCambiarKiosko(){
+  BASES.forEach(function(b){ if (b && b.ref && b.comprasAbierto) cargarComprasBase(b.ref, b.nombre); });
   renderBases();
 }
 function contenidoComprasBase(estado) {
