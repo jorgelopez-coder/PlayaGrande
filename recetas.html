@@ -2944,14 +2944,19 @@ async function guardarReceta() {
   const rendimiento = Number(document.getElementById('rm-rendimiento').value);
   const unidadRendimiento = document.getElementById('rm-unidad').value.trim();
 
-  if (!rendimiento || rendimiento <= 0) { showToast('El rendimiento debe ser mayor a 0.', 'error'); return; }
-  if (!unidadRendimiento) { showToast('Ingresá la unidad de rendimiento.', 'error'); return; }
-  if (tipo === 'receta' && !platoId) { showToast('Seleccioná a qué plato pertenece esta receta.', 'error'); return; }
-  if (tipo !== 'receta' && !nombre) { showToast('Ingresá el nombre ' + (tipo === 'porcionado' ? 'del porcionado' : 'de la subreceta') + '.', 'error'); return; }
+  // Receta de plato: exige rendimiento, unidad, plato e ingredientes.
+  // Subreceta / porcionado: solo el nombre es obligatorio (lo demás se puede completar después).
+  if (tipo === 'receta') {
+    if (!rendimiento || rendimiento <= 0) { showToast('El rendimiento debe ser mayor a 0.', 'error'); return; }
+    if (!unidadRendimiento) { showToast('Ingresá la unidad de rendimiento.', 'error'); return; }
+    if (!platoId) { showToast('Seleccioná a qué plato pertenece esta receta.', 'error'); return; }
+  } else {
+    if (!nombre) { showToast('Ingresá el nombre ' + (tipo === 'porcionado' ? 'del porcionado' : 'de la subreceta') + '.', 'error'); return; }
+  }
   const sinCoincidencia = EDITANDO_RECETA.ingredientes.find(ing => !ing.ref && (ing.nombre||'').trim());
   if (sinCoincidencia) { showToast(`"${sinCoincidencia.nombre}" no coincide con ningún ingrediente — elegilo de las opciones sugeridas.`, 'error'); return; }
   const ingredientesValidos = EDITANDO_RECETA.ingredientes.filter(ing => ing.ref && Number(ing.cantidad) > 0);
-  if (!ingredientesValidos.length) { showToast('Agregá al menos un ingrediente con cantidad.', 'error'); return; }
+  if (tipo === 'receta' && !ingredientesValidos.length) { showToast('Agregá al menos un ingrediente con cantidad.', 'error'); return; }
 
   try {
     const result = await postAP({
