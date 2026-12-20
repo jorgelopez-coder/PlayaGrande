@@ -181,6 +181,27 @@ select{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/
   .field-row{grid-template-columns:1fr}
   .config-row{flex-wrap:wrap}
 }
+
+/* Modales editar/eliminar merma + miniaturas de historial */
+.m-overlay{display:none;position:fixed;inset:0;background:rgba(20,40,30,.45);z-index:1000;align-items:center;justify-content:center;padding:16px}
+.m-box{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);width:100%;max-width:440px;max-height:90vh;display:flex;flex-direction:column;box-shadow:0 12px 40px rgba(0,0,0,.25)}
+.m-head{display:flex;align-items:center;justify-content:space-between;padding:14px 18px;border-bottom:1px solid var(--border);font-family:var(--font-d);font-weight:700;color:var(--text);font-size:16px}
+.m-close{background:none;border:none;font-size:24px;line-height:1;color:var(--muted);cursor:pointer;padding:0 4px}
+.m-body{padding:16px 18px;overflow-y:auto}
+.m-ro{display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px dashed var(--border);font-size:14px}
+.m-ro span{color:var(--muted)}.m-ro strong{color:var(--text)}
+.m-grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px}
+.m-neto{margin-top:10px;font-size:13px;color:var(--muted)}.m-neto strong{color:var(--green);font-size:15px}
+.m-actions{display:flex;gap:10px;padding:14px 18px;border-top:1px solid var(--border)}
+.m-actions .btn-primary{flex:1;min-width:0}
+.btn-sec{background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:9px;font-family:var(--font-d);font-size:15px;font-weight:700;padding:12px 20px;cursor:pointer;transition:opacity .15s}
+.btn-sec:hover{opacity:.85}
+.btn-dng{flex:1;background:var(--red);color:#fff;border:none;border-radius:9px;font-family:var(--font-d);font-size:15px;font-weight:700;padding:12px 20px;cursor:pointer;transition:opacity .15s}
+.btn-dng:hover{opacity:.9}
+.edit-foto-actual img{max-width:100%;max-height:200px;border-radius:8px;border:1px solid var(--border);display:block}
+.hist-foto-wrap{display:flex;flex-direction:column;align-items:center;gap:3px}
+.hist-thumb{width:52px;height:52px;object-fit:cover;border-radius:8px;border:1px solid var(--border);cursor:pointer;display:block}
+.hist-acc-btn{background:none;border:none;cursor:pointer;font-size:15px;padding:2px 6px;border-radius:6px;line-height:1}
 </style>
 </head>
 <body>
@@ -912,8 +933,11 @@ function renderHistorial() {
         <td>${r.pesoContenedor.toLocaleString('es-CR')}</td>
         <td style="font-weight:600;color:var(--green)">${r.pesoNeto.toLocaleString('es-CR')}</td>
         <td>${r.registradoPor || '—'}</td>
-        <td>${r.fotoUrl ? `<a href="${r.fotoUrl}" target="_blank" rel="noopener" class="foto-link">Ver foto ↗</a>` : '—'}</td>
-        <td style="text-align:center"><button title="Eliminar este registro" onclick="eliminarMermaFila('${String(r.id)}', this)" style="background:none;border:none;cursor:pointer;font-size:15px;color:var(--red);padding:2px 6px;border-radius:6px;line-height:1">🗑</button></td>
+        <td style="text-align:center">${fotoCeldaHtml(r)}</td>
+        <td style="text-align:center;white-space:nowrap">
+          <button class="hist-acc-btn" title="Editar montos" onclick="abrirEditarMerma('${String(r.id)}')">✏️</button>
+          <button class="hist-acc-btn" title="Eliminar este registro" onclick="abrirEliminarMerma('${String(r.id)}')" style="color:var(--red)">🗑</button>
+        </td>
       </tr>`).join('');
   }
 
@@ -1390,22 +1414,157 @@ function renderLineChart(containerId, points) {
 }
 
 // ── UTILS ─────────────────────────────────────────────────────────
-async function eliminarMermaFila(id, btn) {
-  if (!confirm('¿Eliminar este registro de merma de forma permanente? Esta acción no se puede deshacer.')) return;
-  if (btn) { btn.disabled = true; btn.textContent = '…'; }
+// ── Miniaturas de foto en el Historial ────────────────────────────
+// Deriva el ID de Drive de la URL guardada (visor .../d/ID/view) para armar
+// la URL de miniatura directa; si la imagen falla queda el link "Ver ↗".
+function driveFileId(url) {
+  if (!url) return '';
+  const m = String(url).match(/\/d\/([\w-]{20,})/) || String(url).match(/[?&]id=([\w-]{20,})/);
+  return m ? m[1] : '';
+}
+function fotoCeldaHtml(r) {
+  if (!r.fotoUrl) return '—';
+  const id = driveFileId(r.fotoUrl);
+  const url = String(r.fotoUrl).replace(/'/g, "\\'");
+  if (!id) return `<a href="${r.fotoUrl}" target="_blank" rel="noopener" class="foto-link">Ver foto ↗</a>`;
+  return `<div class="hist-foto-wrap">
+    <img src="https://drive.google.com/thumbnail?id=${id}&sz=w240" class="hist-thumb" loading="lazy" referrerpolicy="no-referrer" onclick="window.open('${url}','_blank')" onerror="this.remove()" alt="Foto"/>
+    <a href="${r.fotoUrl}" target="_blank" rel="noopener" class="foto-link">Ver ↗</a>
+  </div>`;
+}
+
+// ── EDITAR MERMA (código admin + nota) ────────────────────────────
+let editMermaCtx = null;    // registro en edición
+let editFotoBase64 = null;  // foto nueva opcional (reemplazo)
+
+function abrirEditarMerma(id) {
+  const r = mermasData.find(x => String(x.id) === String(id));
+  if (!r) { showToast('No se encontró el registro', 'error'); return; }
+  editMermaCtx = r; editFotoBase64 = null;
+  document.getElementById('edit-kiosko').textContent = r.kiosko;
+  document.getElementById('edit-fecha').textContent = r.fecha;
+  document.getElementById('edit-bruto').value = r.pesoBruto;
+  document.getElementById('edit-contenedor').value = r.pesoContenedor;
+  document.getElementById('edit-motivo').value = '';
+  document.getElementById('edit-codigo').value = '';
+  const wrap = document.getElementById('edit-foto-actual');
+  if (r.fotoUrl) {
+    const fid = driveFileId(r.fotoUrl);
+    wrap.innerHTML = fid
+      ? `<img src="https://drive.google.com/thumbnail?id=${fid}&sz=w320" referrerpolicy="no-referrer" onerror="this.remove()" alt="Foto actual"/>`
+      : `<a href="${r.fotoUrl}" target="_blank" rel="noopener" class="foto-link">Ver foto actual ↗</a>`;
+  } else {
+    wrap.innerHTML = '<span style="color:var(--muted);font-size:13px">Sin foto</span>';
+  }
+  document.getElementById('edit-foto-nueva-wrap').style.display = 'none';
+  document.getElementById('edit-foto-input').value = '';
+  previewNetoEditar();
+  document.getElementById('modal-editar').style.display = 'flex';
+}
+function cerrarModalEditar() {
+  document.getElementById('modal-editar').style.display = 'none';
+  editMermaCtx = null; editFotoBase64 = null;
+}
+function previewNetoEditar() {
+  const b = Number(document.getElementById('edit-bruto').value) || 0;
+  const c = Number(document.getElementById('edit-contenedor').value) || 0;
+  document.getElementById('edit-neto').textContent = Math.max(0, b - c).toLocaleString('es-CR') + ' g';
+}
+function onFotoEditarSelected(event) {
+  const file = event.target.files[0];
+  if (!file) return;
+  if (file.size > 5 * 1024 * 1024) { showToast('La foto supera 5 MB', 'error'); return; }
+  comprimirFoto(file).then(dataUrl => {
+    editFotoBase64 = dataUrl;
+    const w = document.getElementById('edit-foto-nueva-wrap');
+    w.style.display = 'block';
+    w.querySelector('img').src = dataUrl;
+  }).catch(() => showToast('No se pudo procesar la foto', 'error'));
+}
+function quitarFotoEditar() {
+  editFotoBase64 = null;
+  document.getElementById('edit-foto-input').value = '';
+  document.getElementById('edit-foto-nueva-wrap').style.display = 'none';
+}
+async function guardarEdicionMerma() {
+  if (!editMermaCtx) return;
+  const codigo = document.getElementById('edit-codigo').value.trim();
+  if (!codigo) { showToast('Ingresá el código de administrador', 'error'); return; }
+  const bruto = document.getElementById('edit-bruto').value;
+  if (bruto === '' || Number(bruto) <= 0) { showToast('Ingresá el peso bruto', 'error'); return; }
+  const btn = document.getElementById('btn-edit-guardar');
+  btn.disabled = true; btn.textContent = 'Guardando…';
   try {
     const resp = await fetchConTimeout(MERMAS_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain' },
-      body: JSON.stringify({ accion: 'merma_eliminar', ids: [String(id)] })
+      body: JSON.stringify({
+        accion: 'merma_editar',
+        id: String(editMermaCtx.id),
+        codigo,
+        pesoBruto: Number(bruto),
+        pesoContenedor: Number(document.getElementById('edit-contenedor').value) || 0,
+        foto: editFotoBase64 || null,
+        motivo: document.getElementById('edit-motivo').value.trim(),
+        registrado_por: sesionNombre()
+      })
+    }, 60000);
+    const out = await resp.json();
+    if (!out.ok) throw new Error(out.error || 'Error al editar');
+    showToast('Merma actualizada ✓ (' + out.pesoNeto.toLocaleString('es-CR') + ' g neto)', 'success');
+    cerrarModalEditar();
+    await cargarHistorial();
+  } catch(e) {
+    showToast('No se pudo editar — ' + e.message, 'error');
+  } finally {
+    btn.disabled = false; btn.textContent = 'Guardar cambios';
+  }
+}
+
+// ── ELIMINAR MERMA (código admin + nota en bitácora) ──────────────
+let delMermaCtx = null;
+function abrirEliminarMerma(id) {
+  const r = mermasData.find(x => String(x.id) === String(id));
+  if (!r) { showToast('No se encontró el registro', 'error'); return; }
+  delMermaCtx = r;
+  document.getElementById('del-kiosko').textContent = r.kiosko;
+  document.getElementById('del-fecha').textContent = r.fecha;
+  document.getElementById('del-neto').textContent = r.pesoNeto.toLocaleString('es-CR') + ' g';
+  document.getElementById('del-motivo').value = '';
+  document.getElementById('del-codigo').value = '';
+  document.getElementById('modal-eliminar').style.display = 'flex';
+}
+function cerrarModalEliminar() {
+  document.getElementById('modal-eliminar').style.display = 'none';
+  delMermaCtx = null;
+}
+async function confirmarEliminarMerma() {
+  if (!delMermaCtx) return;
+  const codigo = document.getElementById('del-codigo').value.trim();
+  if (!codigo) { showToast('Ingresá el código de administrador', 'error'); return; }
+  const btn = document.getElementById('btn-del-confirmar');
+  btn.disabled = true; btn.textContent = 'Eliminando…';
+  try {
+    const resp = await fetchConTimeout(MERMAS_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain' },
+      body: JSON.stringify({
+        accion: 'merma_eliminar',
+        ids: [String(delMermaCtx.id)],
+        codigo,
+        motivo: document.getElementById('del-motivo').value.trim(),
+        registrado_por: sesionNombre()
+      })
     }, 45000);
     const out = await resp.json();
     if (!out.ok) throw new Error(out.error || 'Error al eliminar');
     showToast('Registro eliminado ✓', 'success');
+    cerrarModalEliminar();
     await cargarHistorial();
   } catch(e) {
     showToast('No se pudo eliminar — ' + e.message, 'error');
-    if (btn) { btn.disabled = false; btn.textContent = '🗑'; }
+  } finally {
+    btn.disabled = false; btn.textContent = 'Eliminar definitivamente';
   }
 }
 
@@ -1428,5 +1587,58 @@ document.getElementById('an-desde').value = haceNDias(30);
 document.getElementById('an-hasta').value = hoy();
 cargarKioskos().then(cargarMermaConfigCache);
 </script>
+
+<!-- Modal editar merma -->
+<div class="m-overlay" id="modal-editar">
+  <div class="m-box">
+    <div class="m-head"><span>Editar merma</span><button class="m-close" type="button" onclick="cerrarModalEditar()">&times;</button></div>
+    <div class="m-body">
+      <div class="m-ro"><span>Kiosko</span><strong id="edit-kiosko"></strong></div>
+      <div class="m-ro"><span>Fecha</span><strong id="edit-fecha"></strong></div>
+      <div class="m-grid2">
+        <div class="field"><label>Peso bruto (g)</label><input type="number" id="edit-bruto" oninput="previewNetoEditar()"/></div>
+        <div class="field"><label>Contenedor (g)</label><input type="number" id="edit-contenedor" oninput="previewNetoEditar()"/></div>
+      </div>
+      <div class="m-neto">Merma neta: <strong id="edit-neto">&mdash;</strong></div>
+      <div class="field" style="margin-top:14px">
+        <label>Foto cargada</label>
+        <div class="edit-foto-actual" id="edit-foto-actual"></div>
+        <label class="foto-upload" style="margin-top:8px;padding:.75rem">
+          <input type="file" id="edit-foto-input" accept="image/*" capture="environment" onchange="onFotoEditarSelected(event)"/>
+          <div>Reemplazar foto (opcional)</div>
+        </label>
+        <div class="foto-preview-wrap" id="edit-foto-nueva-wrap" style="display:none">
+          <img src="" alt="Foto nueva"/>
+          <button class="foto-remove" type="button" onclick="quitarFotoEditar()">&times;</button>
+        </div>
+      </div>
+      <div class="field"><label>Motivo del cambio (opcional)</label><textarea id="edit-motivo" rows="2" placeholder="Ej.: corrección de peso mal digitado"></textarea></div>
+      <div class="field"><label>Código de administrador</label><input type="password" id="edit-codigo" autocomplete="off" placeholder="Requerido"/></div>
+    </div>
+    <div class="m-actions">
+      <button class="btn-sec" type="button" onclick="cerrarModalEditar()">Cancelar</button>
+      <button class="btn-primary" type="button" id="btn-edit-guardar" onclick="guardarEdicionMerma()">Guardar cambios</button>
+    </div>
+  </div>
+</div>
+
+<!-- Modal eliminar merma -->
+<div class="m-overlay" id="modal-eliminar">
+  <div class="m-box">
+    <div class="m-head"><span>Eliminar merma</span><button class="m-close" type="button" onclick="cerrarModalEliminar()">&times;</button></div>
+    <div class="m-body">
+      <p style="font-size:13px;color:var(--muted);margin:0 0 10px">Acción permanente. Queda registrada en la bitácora de mermas.</p>
+      <div class="m-ro"><span>Kiosko</span><strong id="del-kiosko"></strong></div>
+      <div class="m-ro"><span>Fecha</span><strong id="del-fecha"></strong></div>
+      <div class="m-ro"><span>Merma neta</span><strong id="del-neto"></strong></div>
+      <div class="field" style="margin-top:14px"><label>Motivo (opcional)</label><textarea id="del-motivo" rows="2" placeholder="Ej.: registro duplicado"></textarea></div>
+      <div class="field"><label>Código de administrador</label><input type="password" id="del-codigo" autocomplete="off" placeholder="Requerido"/></div>
+    </div>
+    <div class="m-actions">
+      <button class="btn-sec" type="button" onclick="cerrarModalEliminar()">Cancelar</button>
+      <button class="btn-dng" type="button" id="btn-del-confirmar" onclick="confirmarEliminarMerma()">Eliminar definitivamente</button>
+    </div>
+  </div>
+</div>
 </body>
 </html>
