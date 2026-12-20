@@ -251,6 +251,8 @@ input[type=number]::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
 .seg{border:none;background:transparent;color:var(--muted);padding:8px 18px;cursor:pointer;font-size:13px;font-family:var(--font-b);font-weight:600}
 .seg+.seg{border-left:1px solid var(--border)}
 .seg.on{background:var(--green);color:#fff}
+.seg-ro .seg{cursor:default}
+.seg-ro{opacity:.95}
 .base-row{display:grid;grid-template-columns:1.6fr .9fr 1fr 1.2fr auto;gap:8px;align-items:start;margin-bottom:8px}
 .base-row .base-unidad{font-size:10.5px;color:var(--muted);font-family:var(--font-m);margin-top:3px;grid-column:1/-1;margin-bottom:2px}
 .base-row .btn-x{border:1px solid var(--red-lt);background:transparent;color:var(--red);border-radius:7px;cursor:pointer;font-size:14px;padding:8px 10px;line-height:1}
@@ -309,11 +311,11 @@ input[type=number]::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
 
     <div class="field" style="margin-bottom:1.25rem">
       <label>¿Cómo se mide este proceso?</label>
-      <div id="pr-medida-toggle" class="seg-group">
-        <button type="button" class="seg on" data-m="peso" onclick="setMedida('peso')">Peso bruto</button>
-        <button type="button" class="seg" data-m="unidades" onclick="setMedida('unidades')">Unidades</button>
+      <div id="pr-medida-toggle" class="seg-group seg-ro" aria-readonly="true" title="Se define en la ficha de la porción o subreceta (Menú y Recetas)">
+        <span class="seg on" data-m="peso">Peso bruto</span>
+        <span class="seg" data-m="unidades">Unidades</span>
       </div>
-      <div class="field-hint">Peso: se porciona por peso y se calcula merma. Unidades: se compra por unidad y se porciona en cantidades.</div>
+      <div class="field-hint" id="pr-medida-hint">Se toma directo de la ficha de la porción o subreceta en Menú y Recetas. Elegí la porción principal arriba para fijarla.</div>
     </div>
 
     <div class="seccion">
@@ -742,7 +744,18 @@ function poblarPrincipal() {
 function setPorcionPrincipal(val) {
   if (!DEST[0]) DEST[0] = { porId:'', num:'', peso:'' };
   DEST[0].porId = val;
-  renderDestinos();
+  aplicarMedidaDesdeFicha(val);   // la medida del proceso la define la ficha de la porción/subreceta
+}
+// Toma 'medidaProduccion' definido en la base de subrecetas (Menu_Recetas) y fija
+// el modo del proceso: 'unidad' -> Unidades, 'peso'/vacío -> Peso bruto.
+function aplicarMedidaDesdeFicha(porId) {
+  const p = CAT.porcionados[+porId];
+  const medida = (p && p.medidaProduccion === 'unidad') ? 'unidades' : 'peso';
+  const hint = document.getElementById('pr-medida-hint');
+  if (hint) hint.textContent = p
+    ? 'Definido en la ficha de ' + p.nombre + ' (Menú y Recetas): ' + (medida === 'unidades' ? 'por unidad.' : 'por peso/volumen, con merma.')
+    : 'Se toma directo de la ficha de la porción o subreceta en Menú y Recetas. Elegí la porción principal arriba para fijarla.';
+  setMedida(medida);   // setMedida repinta bases y destinos
 }
 function renderDestinos() {
   renderDestHead();
