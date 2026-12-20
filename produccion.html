@@ -689,9 +689,15 @@ function contenidoComprasBase(estado) {
 
 // ── PORCIONES DESTINO (dinámicas) ─────────────────────────────────
 function opcionesPorcionado(sel) {
-  return '<option value="" disabled' + (sel===''?' selected':'') + '>Elegí una porción…</option>' +
-    (CAT.porcionados || []).map((p, idx) =>
-      `<option value="${idx}"${String(idx)===String(sel)?' selected':''}>${esc(p.nombre)}${p.peExiste ? '' : ' (nuevo)'}</option>`).join('');
+  const items = (CAT.porcionados || []).map((p, idx) => ({ p, idx }));
+  const opt = ({ p, idx }) =>
+    `<option value="${idx}"${String(idx)===String(sel)?' selected':''}>${esc(p.nombre)}${p.peExiste ? '' : ' (nuevo)'}</option>`;
+  const grupo = (label, tipo) => {
+    const ops = items.filter(it => (it.p.tipo || 'porcionado') === tipo);
+    return ops.length ? `<optgroup label="${label}">${ops.map(opt).join('')}</optgroup>` : '';
+  };
+  return '<option value="" disabled' + (sel===''?' selected':'') + '>Elegí una porción o subreceta…</option>' +
+    grupo('Porciones', 'porcionado') + grupo('Subrecetas', 'subreceta');
 }
 function esUnidades() { return MEDIDA === 'unidades'; }
 function setMedida(m) {
