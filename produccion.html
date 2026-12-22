@@ -384,8 +384,10 @@ input[type=number]::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
       <textarea id="pr-nota" placeholder="Observaciones del proceso…"></textarea>
     </div>
 
+    <div id="pr-editando" class="aviso warn" style="display:none"></div>
     <div class="submit-area">
-      <button class="btn-primary" id="btn-guardar-proceso" onclick="guardarProceso()">Guardar proceso</button>
+      <button class="btn-primary" id="btn-finalizar-proceso" onclick="guardarProceso('Registrado')">Finalizar y registrar</button>
+      <button class="btn-sm primary" id="btn-borrador-proceso" onclick="guardarProceso('Borrador')">Guardar borrador</button>
       <button class="btn-secondary" onclick="limpiarFormProceso()">Limpiar</button>
     </div>
   </div>
@@ -481,6 +483,8 @@ let MEDIDA = 'peso';   // 'peso' = peso bruto + merma | 'unidades' = compra/porc
 let DEST = [{ porId: '', num: '', peso: '' }];  // porciones destino (porId = índice en CAT.porcionados)
 let fotoBase64 = null;
 let PROCESOS = [];
+let EDITANDO = null;     // ProcesoID del borrador en edición (null = alta nueva)
+let FORM_TOKEN = '';     // token de idempotencia del formulario en curso
 
 // ── HELPERS ───────────────────────────────────────────────────────
 function claveNorm(s){ return (s||'').toString().trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\s+/g,' '); }
@@ -1144,7 +1148,9 @@ function quitarFoto(event) {
 }
 
 // ── GUARDAR PROCESO ───────────────────────────────────────────────
-async function guardarProceso() {
+async function guardarProceso(estado) {
+  estado = (estado === 'Borrador') ? 'Borrador' : 'Registrado';
+  const esBorrador = estado === 'Borrador';
   if (!v('pr-kiosko')) return showToast('Elegí el kiosko.', 'error');
 
   const bases = [];
@@ -1158,7 +1164,7 @@ async function guardarProceso() {
       procesos: Array.isArray(b.procesos) ? b.procesos : []
     });
   });
-  if (!bases.length) return showToast(esUnidades() ? 'Agregá al menos un producto base con cantidad.' : 'Agregá al menos un producto base con peso bruto.', 'error');
+  if (!esBorrador && !bases.length) return showToast(esUnidades() ? 'Agregá al menos un producto base con cantidad.' : 'Agregá al menos un producto base con peso bruto.', 'error');
 
   const uni = esUnidades();
   const sub = principalEsSubreceta();
@@ -1166,34 +1172,46 @@ async function guardarProceso() {
   DEST.forEach(d => {
     const por = CAT.porcionados[+d.porId];
     const num = n(d.num), pp = (uni || sub) ? 1 : n(d.peso);
-    if (!por || num <= 0 || pp <= 0) return;
+    if (!por || num <= 0) return;
+    if (!esBorrador && pp <= 0) return;
     destinos.push({
       porcionadoID: por.id, porcionadoNombre: por.nombre,
       unidadPorcion: por.unidadRendimiento || 'porción',
       numPorciones: num, pesoPorcion: pp
     });
   });
-  if (!destinos.length) return showToast(uni ? 'Agregá al menos una porción con cantidad producida.' : (sub ? 'Agregá el peso o volumen total generado.' : 'Agregá al menos una porción destino válida (porción, cantidad y peso).'), 'error');
+  if (!esBorrador && !destinos.length) return showToast(uni ? 'Agregá al menos una porción con cantidad producida.' : (sub ? 'Agregá el peso o volumen total generado.' : 'Agregá al menos una porción destino válida (porción, cantidad y peso).'), 'error');
 
-  const btn = document.getElementById('btn-guardar-proceso');
-  btn.disabled = true; btn.textContent = 'Guardando…';
+  const btn = document.getElementById(esBorrador ? 'btn-borrador-proceso' : 'btn-finalizar-proceso');
+  const prev = btn.textContent;
+  btn.disabled = true; btn.textContent = esBorrador ? 'Guardando…' : 'Finalizando…';
+  if (!FORM_TOKEN) FORM_TOKEN = uuid();
   const payload = {
-    accion: 'proceso_guardar', clienteToken: uuid(), usuario: sesionNombre(),
+    accion: 'proceso_guardar', estado: estado,
+    procesoID: EDITANDO || '', clienteToken: FORM_TOKEN, usuario: sesionNombre(),
     fechaHora: v('pr-fecha'), kiosko: v('pr-kiosko'),
     medida: (sub && !uni) ? 'subreceta' : MEDIDA,
-    bases: bases,
-    destinos: destinos, foto: fotoBase64, nota: v('pr-nota')
+    bases: bases, destinos: destinos, foto: fotoBase64, nota: v('pr-nota')
   };
   try {
     const out = await apiPost(payload);
     if (!out.ok) throw new Error(out.error || 'No se pudo guardar');
-    showToast('Proceso guardado ✓  ' + out.proceso.procesoID + (out.peCreado ? ' · porción nueva en inventario' : ''));
-    limpiarFormProceso();
-    cargarProcesos();
+    if (esBorrador) {
+      marcarEditando(out.proceso.procesoID);
+      showToast('Borrador guardado ✓  ' + out.proceso.procesoID + ' · seguí editándolo o finalizalo');
+      cargarProcesos();
+    } else {
+      showToast('Proceso registrado ✓  ' + out.proceso.procesoID + (out.peCreado ? ' · porción nueva en inventario' : ''));
+      limpiarFormProceso();
+      cargarProcesos();
+    }
   } catch (e) { showToast(e.message, 'error'); }
-  finally { btn.disabled = false; btn.textContent = 'Guardar proceso'; }
+  finally { btn.disabled = false; btn.textContent = prev; }
 }
 function limpiarFormProceso() {
+  EDITANDO = null;
+  FORM_TOKEN = uuid();
+  marcarEditando(null);
   setV('pr-nota', '');
   BASES = [{ ref:'', nombre:'', unidad:'', peso:'', costoU:'', valor:'', comprasSel:[], facturas:[], procesosSel:[], procesos:[], interno:false }];
   renderBases();
@@ -1202,8 +1220,20 @@ function limpiarFormProceso() {
   setV('pr-fecha', ahoraLocalInput());
   quitarFoto({ preventDefault(){}, stopPropagation(){} });
 }
+function marcarEditando(id) {
+  EDITANDO = id || null;
+  const b = document.getElementById('pr-editando');
+  const title = document.querySelector('#tab-proceso .card-title');
+  if (EDITANDO) {
+    if (b) { b.style.display = 'flex'; b.innerHTML = '<span>✏️ Editando borrador <b>' + esc(EDITANDO) + '</b>. Guardá los cambios cuando quieras; <b>Finalizar y registrar</b> mueve el inventario. <button type="button" class="link-compras" onclick="limpiarFormProceso()">nuevo / cancelar</button></span>'; }
+    if (title) title.textContent = 'Editar borrador · ' + EDITANDO;
+  } else {
+    if (b) { b.style.display = 'none'; b.innerHTML = ''; }
+    if (title) title.textContent = 'Nuevo proceso · despiece y rendimiento';
+  }
+}
 
-// ── HISTORIAL ─────────────────────────────────────────────────────
+// ---- HISTORIAL ----
 async function cargarProcesos() {
   const cont = document.getElementById('procesos-lista');
   cont.innerHTML = '<div class="empty-state">Cargando…</div>';
@@ -1229,7 +1259,9 @@ function renderProcesos() {
   cont.innerHTML = PROCESOS.map((p, i) => {
     const pill = p.estado === 'Anulado'
       ? '<span class="pill descartado">Anulado</span>'
-      : '<span class="pill terminado">Registrado</span>';
+      : (p.estado === 'Borrador'
+          ? '<span class="pill proceso">Borrador</span>'
+          : '<span class="pill terminado">Registrado</span>');
     const u = p.baseUnidad || '';
     const esUni = p.medida === 'unidades';
     const esSub = p.medida === 'subreceta';
@@ -1320,29 +1352,107 @@ function abrirProceso(i) {
 
   const movs = (p.destinos||[]).map(d => '+' + cant(d.numPorciones, esSub?2:0) + (esSub ? ' ' + esc(u) : '') + ' ' + esc(d.productoEstandarNombre||d.porcionadoNombre)).join(' · ');
   const consumos = bases.map(b => '−' + cant(b.peso,2) + ' ' + esc(b.unidad||'') + ' ' + esc(b.nombre)).join(' · ');
-  html += `<div class="aviso info" style="margin-top:1rem"><span>Movió inventario en <b>${esc(p.kiosko)}</b>: ${consumos} · ${movs}.</span></div>`;
+  const yaMovio = (p.estado !== 'Borrador');
+  const accInv = yaMovio ? 'Movió inventario en ' : 'Al finalizar moverá inventario en ';
+  html += `<div class="aviso ${yaMovio ? 'info' : 'warn'}" style="margin-top:1rem"><span>${accInv}<b>${esc(p.kiosko)}</b>: ${consumos} · ${movs}.</span></div>`;
   if (p.nota) html += '<div class="field" style="margin-top:1rem"><label>Nota</label><div class="field-hint">' + esc(p.nota) + '</div></div>';
   if (p.fotoMermaURL) html += '<div style="margin-top:1rem"><div class="resumen-lbl" style="margin-bottom:6px">Foto de la merma</div><img src="' + esc(p.fotoMermaURL) + '" style="max-width:100%;border-radius:10px" alt="Merma"/></div>';
   document.getElementById('m-body').innerHTML = html;
 
   const foot = document.getElementById('m-foot');
-  foot.innerHTML = '<button class="btn-secondary" onclick="cerrarModal(\'modal-proceso\')">Cerrar</button><span class="spacer"></span>' +
-    (p.estado === 'Anulado' ? '' : `<button class="btn-sm danger" onclick="anularProceso('${esc(p.procesoID)}')">Anular proceso</button>`);
+  let acciones = '';
+  if (p.estado === 'Borrador') {
+    acciones = `<button class="btn-sm" onclick="editarBorrador(${i})">Editar</button>`
+      + `<button class="btn-sm primary" onclick="finalizarBorrador(${i})">Finalizar y registrar</button>`
+      + `<button class="btn-sm danger" onclick="anularProceso('${esc(p.procesoID)}', true)">Descartar</button>`;
+  } else if (p.estado !== 'Anulado') {
+    acciones = `<button class="btn-sm danger" onclick="anularProceso('${esc(p.procesoID)}')">Anular proceso</button>`;
+  }
+  foot.innerHTML = '<button class="btn-secondary" onclick="cerrarModal(\'modal-proceso\')">Cerrar</button><span class="spacer"></span>' + acciones;
   abrirModal('modal-proceso');
 }
-async function anularProceso(id) {
-  const motivo = prompt('¿Por qué anulás el proceso ' + id + '? (revierte el movimiento de inventario)');
+async function anularProceso(id, esBorrador) {
+  const motivo = esBorrador
+    ? prompt('¿Descartar el borrador ' + id + '? No movió inventario. Motivo (opcional):', '')
+    : prompt('¿Por qué anulás el proceso ' + id + '? (revierte el movimiento de inventario)');
   if (motivo === null) return;
   try {
     const out = await apiPost({ accion: 'proceso_anular', procesoID: id, motivo: motivo, usuario: sesionNombre() });
     if (!out.ok) throw new Error(out.error || 'No se pudo anular');
-    showToast('Proceso anulado ✓');
+    showToast(esBorrador ? 'Borrador descartado ✓' : 'Proceso anulado ✓');
+    if (EDITANDO === id) limpiarFormProceso();
+    cerrarModal('modal-proceso');
+    cargarProcesos();
+  } catch (e) { showToast(e.message, 'error'); }
+}
+// Carga un borrador guardado en el formulario para seguir editándolo.
+function editarBorrador(i) {
+  const p = PROCESOS[i];
+  if (!p) return;
+  setV('pr-kiosko', p.kiosko || '');
+  const fh = (p.fechaHora || '').replace(' ', 'T');
+  setV('pr-fecha', fh ? fh.slice(0, 16) : ahoraLocalInput());
+  setV('pr-nota', p.nota || '');
+  quitarFoto({ preventDefault(){}, stopPropagation(){} });
+  const basesSrc = (p.bases && p.bases.length) ? p.bases : [];
+  BASES = basesSrc.map(b => {
+    const idx = idxBaseDeRef(b.ref);
+    const cat = (idx !== '' && idx !== null && idx !== undefined) ? CAT.base[+idx] : null;
+    return {
+      ref: b.ref || '', nombre: b.nombre || '', unidad: b.unidad || '',
+      peso: b.peso || '', costoU: b.costoUnitario || '', valor: b.valor || '', valorManual: true,
+      comprasSel: [], facturas: Array.isArray(b.facturas) ? b.facturas.slice() : [],
+      procesosSel: [], procesos: Array.isArray(b.procesos) ? b.procesos.slice() : [],
+      interno: cat ? !!cat.interno : false, sinCosto: cat ? !!cat.sinCosto : false
+    };
+  });
+  if (!BASES.length) BASES = [{ ref:'', nombre:'', unidad:'', peso:'', costoU:'', valor:'', comprasSel:[], facturas:[], procesosSel:[], procesos:[], interno:false }];
+  const destSrc = (p.destinos && p.destinos.length) ? p.destinos : [];
+  DEST = destSrc.map(d => {
+    let idx = (CAT.porcionados || []).findIndex(x => x.id === d.porcionadoID);
+    if (idx < 0) idx = (CAT.porcionados || []).findIndex(x => claveNorm(x.nombre) === claveNorm(d.porcionadoNombre));
+    return { porId: idx < 0 ? '' : String(idx), num: d.numPorciones || '', peso: d.pesoPorcion || '' };
+  });
+  if (!DEST.length) DEST = [{ porId: '', num: '', peso: '' }];
+  marcarEditando(p.procesoID);
+  FORM_TOKEN = uuid();
+  cerrarModal('modal-proceso');
+  showTab('proceso', document.querySelector('.tab-btn'));
+  renderBases();
+  setPorcionPrincipal(DEST[0].porId);   // fija la medida desde la ficha y repinta bases + destinos
+  showToast('Borrador ' + p.procesoID + ' cargado para editar');
+}
+// Registra un borrador tal cual está (mueve inventario), sin abrirlo en el formulario.
+async function finalizarBorrador(i) {
+  const p = PROCESOS[i];
+  if (!p) return;
+  if (!confirm('¿Finalizar y registrar ' + p.procesoID + '? Mueve el inventario y ya no se podrá editar.')) return;
+  const bases = (p.bases && p.bases.length ? p.bases : []).map(b => ({
+    ref: b.ref, nombre: b.nombre, unidad: b.unidad || 'g',
+    costoUnitario: n(b.costoUnitario), peso: n(b.peso), valor: n(b.valor),
+    facturas: Array.isArray(b.facturas) ? b.facturas : [],
+    procesos: Array.isArray(b.procesos) ? b.procesos : []
+  }));
+  const destinos = (p.destinos || []).map(d => ({
+    porcionadoID: d.porcionadoID, porcionadoNombre: d.porcionadoNombre,
+    unidadPorcion: d.unidadPorcion || 'porción',
+    numPorciones: n(d.numPorciones), pesoPorcion: n(d.pesoPorcion)
+  }));
+  try {
+    const out = await apiPost({
+      accion: 'proceso_guardar', estado: 'Registrado', procesoID: p.procesoID,
+      usuario: sesionNombre(), fechaHora: p.fechaHora, kiosko: p.kiosko,
+      medida: p.medida, bases: bases, destinos: destinos, nota: p.nota
+    });
+    if (!out.ok) throw new Error(out.error || 'No se pudo registrar');
+    showToast('Proceso registrado ✓  ' + out.proceso.procesoID + (out.peCreado ? ' · porción nueva en inventario' : ''));
+    if (EDITANDO === p.procesoID) limpiarFormProceso();
     cerrarModal('modal-proceso');
     cargarProcesos();
   } catch (e) { showToast(e.message, 'error'); }
 }
 
-// ── CONFIG ────────────────────────────────────────────────────────
+// ---- CONFIG ----
 function poblarConfig() { setV('c-centro', (CAT.config && CAT.config.centro_nombre) || 'Centro de Producción'); }
 async function guardarConfig() {
   try {
