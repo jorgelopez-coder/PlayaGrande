@@ -1168,6 +1168,34 @@ document.getElementById('date-chip').textContent =
 let MAESTRO_PRODUCTOS = []; // productos agrupados por claveAgrupacion_, ver cargarMaestroProductos()
 let PRODUCTOS_ESTANDAR = []; // catálogo curado Nivel 1 (hoja Productos_Estandar), ver cargarProductosEstandar()
 let PROMEDIO_ESTANDAR_POR_PE = new Map(); // peId -> costo promedio x unidad estándar (prom. de "Costo por unidad estándar" de facturas asociadas), ver cargarMaestroProductos()
+// Productos de PRODUCCIÓN INTERNA (p. ej. porción de pechuga): su costo NO viene
+// de facturas sino del ÚLTIMO proceso de porcionamiento (valorPorcion). Se lee del
+// Web App de Producción, igual que en maestro-productos.html.
+const PRODUCCION_URL = 'https://script.google.com/macros/s/AKfycbwP3O02-3_EF2JoxVD47ip7dUs4oHGPBazpAVv1BkBtivmxdrE3xIrl9Qp_8lzRvjxq/exec';
+const PE_CAT_PRODUCCION = 'Producción interna';
+let COSTO_PORCION_PE = {}; // { [productoEstandarID]: {costo, unidad} } — último proceso no anulado
+async function cargarCostosPorcionamiento() {
+  try {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 20000);
+    const resp = await fetch(PRODUCCION_URL + '?' + new URLSearchParams({ accion: 'procesos' }), { signal: ctrl.signal });
+    clearTimeout(t);
+    const data = await resp.json();
+    const procesos = (data && data.ok && Array.isArray(data.procesos)) ? data.procesos : [];
+    // Vienen ordenados por fechaHora DESC: el primer proceso (no anulado) que
+    // toca cada producto estándar es el MÁS RECIENTE -> "último proceso".
+    const mapa = {};
+    procesos.forEach(pr => {
+      if (String(pr.estado || '') === 'Anulado') return;
+      (pr.destinos || []).forEach(d => {
+        const id = String((d && d.productoEstandarID) || '').trim();
+        if (!id || mapa[id]) return;
+        mapa[id] = { costo: Number(d && d.valorPorcion) || 0, unidad: (d && d.unidadPorcion) || '' };
+      });
+    });
+    COSTO_PORCION_PE = mapa;
+  } catch (e) { COSTO_PORCION_PE = {}; }
+}
 let CONFIG = { nivel1: [], nivel2PorNivel1: {}, metaCostoPorNivel1: {}, impuestoServicioPct: 0, impuestoIvaPct: 0 };
 let PLATOS = [];
 let RECETAS = [];
@@ -1390,7 +1418,14 @@ function productosParaIngrediente() {
     // facturas asociadas, cae al costo por nombre para no regresar a ₡0.
     const prom = PROMEDIO_ESTANDAR_POR_PE.get(String(pe.id));
     const costoPorNombre = m ? (m.costoRealReceta || m.costoPorUnidad || 0) : 0;
-    const costo = (prom != null && prom > 0) ? prom : costoPorNombre;
+    // Producción interna: el costo sale del último proceso de porcionamiento
+    // (valorPorcion), no de facturas; estos productos nunca tienen factura
+    // asociada. Si aún no tiene proceso, cae al promedio/costo por nombre (₡0).
+    const prodCosto = COSTO_PORCION_PE[String(pe.id)];
+    const esProduccion = (prodCosto && prodCosto.costo > 0) || (pe.categoria || '').trim() === PE_CAT_PRODUCCION;
+    const costo = (esProduccion && prodCosto && prodCosto.costo > 0)
+      ? prodCosto.costo
+      : ((prom != null && prom > 0) ? prom : costoPorNombre);
     return {
       clave: clave,
       nombre: pe.nombre,
@@ -1492,7 +1527,8 @@ async function cargarTodo() {
   try {
     await Promise.all([
       cargarMaestroProductos(), cargarProductosEstandar(), cargarConfiguracion(),
-      cargarMenuPlatos(), cargarMenuRecetas(), cargarKioskosDisponibles()
+      cargarMenuPlatos(), cargarMenuRecetas(), cargarKioskosDisponibles(),
+      cargarCostosPorcionamiento()
     ]);
   } catch (e) {
     showToast('No se pudo cargar todo — revisá la conexión. (' + e.message + ')', 'error');
