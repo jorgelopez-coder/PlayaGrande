@@ -135,6 +135,14 @@ tbody tr:last-child td{border-bottom:none}
 .note-print{display:none;font-size:10px;color:var(--text3);font-style:italic;text-align:center;margin-top:2px;word-break:break-word;max-width:90px}
 .total-row td{background:var(--surface2)!important;font-weight:600;font-size:12px;color:var(--text2);vertical-align:middle}
 .total-row td.grand{color:var(--accent)}
+/* Encabezado de área (Cocina / Salón) dentro de la tabla de horario */
+.area-row td{background:var(--accent-bg)!important;color:var(--accent-text);font-size:12px;font-weight:600;vertical-align:middle;padding:8px 4px;border-top:2px solid #b7ddc9}
+.area-row td.ec{font-size:13px;padding-left:14px}
+.area-row .area-n{font-weight:400;font-size:11px;color:var(--text2);margin-left:6px}
+.area-cero{color:var(--danger);font-weight:700}
+.area-apoyo{color:var(--warn-text);font-weight:700}
+.cov-area{font-size:11px;font-weight:600;color:var(--accent-text);margin:8px 0 4px}
+.cov-day.collapsed .cov-area{display:none}
 .metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:12px;margin-bottom:20px}
 .metric{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-lg);padding:14px 16px;box-shadow:var(--shadow)}
 .metric-lbl{font-size:11px;font-weight:500;color:var(--text3);text-transform:uppercase;letter-spacing:.04em;margin-bottom:6px}
@@ -350,7 +358,7 @@ tbody tr:last-child td{border-bottom:none}
 
   <div class="coverage-section" id="coverage-section" style="display:none">
     <div class="coverage-head"><div class="coverage-title">&#128202; Cobertura semanal por horas</div></div>
-    <div class="coverage-hint">Cada color de barra es una persona. La fila &ldquo;Cobertura&rdquo; muestra cu&aacute;ntas personas hay trabajando en cada franja horaria (m&aacute;s oscuro = m&aacute;s gente cubriendo, gris = nadie).</div>
+    <div class="coverage-hint">Cada color de barra es una persona. Las filas de cobertura (por &aacute;rea y total) muestran cu&aacute;ntas personas hay trabajando en cada franja horaria (m&aacute;s oscuro = m&aacute;s gente cubriendo, gris = nadie).</div>
     <div class="coverage-legend" id="coverage-legend"></div>
     <div id="coverage-days"></div>
   </div>
@@ -1373,6 +1381,11 @@ function updateTotals(){
   });
   const g=document.getElementById('grand-tot');
   if(g)g.innerHTML=grandTotalHtml(emps);
+  const filtro=document.getElementById('filter-area').value;
+  agruparPorArea(filtro?emps.filter(e=>e.area===filtro):emps).forEach(a=>{
+    DAYS.forEach((_,i)=>{const c=document.getElementById('area-'+a.id+'-'+i);if(c)c.innerHTML=areaDiaHtml(a,emps,i)});
+    const t=document.getElementById('area-'+a.id+'-tot');if(t)t.innerHTML=grandTotalHtml(a.emps);
+  });
   renderMetrics();
 }
 
@@ -1394,6 +1407,46 @@ function renderFilterAreas(){
 }
 
 function normTxt(x){return (x||'').toString().trim().toLowerCase();}
+
+/* ── Agrupación por área (Cocina / Salón) ──
+   Manda el Departamento del expediente si dice Cocina, Salón o Barra (Barra
+   cuenta como Salón). Si está vacío o dice "Otro"/"Administrativo", se deduce
+   del Puesto. Un puesto que menciona las dos áreas ("salón y cocina") va en
+   su propio grupo; lo que no se reconoce cae en "Otros puestos". */
+const AREAS_HORARIO=[
+  {id:'cocina', label:'Cocina',         icon:'👨‍🍳'},
+  {id:'salon',  label:'Salón',          icon:'🍽️'},
+  {id:'mixto',  label:'Salón y cocina', icon:'🔁'},
+  {id:'otros',  label:'Otros puestos',  icon:'📋'},
+];
+function areaDeTexto(x){
+  const t=normTxt(x).normalize('NFD').replace(/[\u0300-\u036f]/g,'');
+  const coc=/cocin|chef|parrill/.test(t), sal=/salon|barra|bartend|barman|meser|cajer/.test(t);
+  return coc&&sal?'mixto':coc?'cocina':sal?'salon':'';
+}
+function areaHorario(emp){return areaDeTexto(emp.area)||areaDeTexto(emp.puesto)||'otros';}
+// Solo devuelve las áreas que tienen gente, en el orden de AREAS_HORARIO.
+function agruparPorArea(emps){
+  return AREAS_HORARIO.map(a=>({...a,emps:emps.filter(e=>areaHorario(e)===a.id)})).filter(g=>g.emps.length);
+}
+// Personas con turno (con horas) ese día en ESTE kiosko.
+function personasDia(emps,i){
+  return emps.filter(e=>schedule[e.id]?.[i]?.status==='trabajo'&&!esBloqueado(e.id,i)&&calcH(e.id,i)>0).length;
+}
+// Aviso cuando Cocina o Salón queda sin nadie un día en que el kiosko sí tiene
+// turnos. Si ese día trabaja alguien de "Salón y cocina" no se marca en rojo:
+// esa persona puede estar cubriendo el área.
+function avisoSinCubrir(areaId,todos,i){
+  if((areaId!=='cocina'&&areaId!=='salon')||!personasDia(todos,i))return '';
+  return personasDia(todos.filter(e=>areaHorario(e)==='mixto'),i)
+    ? '<span class="area-apoyo">Solo apoyo</span>'
+    : '<span class="area-cero">Sin cubrir</span>';
+}
+function areaDiaHtml(g,todos,i){
+  const n=personasDia(g.emps,i);
+  if(n)return n+(n===1?' persona':' personas');
+  return avisoSinCubrir(g.id,todos,i)||'—';
+}
 
 
 /* Carga que dias de la semana visible ya tiene cada colaborador en el horario
@@ -1613,11 +1666,16 @@ function renderSched(){
   });
   html+='<th>Total hrs</th></tr></thead><tbody>';
 
-  emps.forEach(emp=>{
+  agruparPorArea(emps).forEach(g=>{
+  html+='<tr class="area-row"><td class="ec">'+g.icon+' '+g.label+'<span class="area-n">('+g.emps.length+')</span></td>';
+  DAYS.forEach((_,i)=>{html+='<td id="area-'+g.id+'-'+i+'">'+areaDiaHtml(g,allEmps,i)+'</td>'});
+  html+='<td id="area-'+g.id+'-tot">'+grandTotalHtml(g.emps)+'</td></tr>';
+  g.emps.forEach(emp=>{
     const coverTag=emp.cubre?'<div class="cover-tag">&#8644; Cubre desde '+esc(emp.origenKiosko)+'</div>':'';
     html+='<tr><td class="ec"><div class="emp-name">'+esc(emp.name)+'</div><div class="emp-meta">'+esc([emp.area,emp.puesto].filter(Boolean).join(' · '))+'</div>'+coverTag+((emp.extra&&!semanaCerrada)?'<button class="btn btn-danger" onclick="removeEmployee(\''+emp.id+'\')">&#x2715; quitar</button>':'')+'</td>';
     DAYS.forEach((_,i)=>{html+=buildDayCell(emp.id,i,dates)});
     html+='<td class="hours-lbl" id="tot-'+emp.id+'" style="font-size:13px;vertical-align:middle">'+totalCellHtml(emp.id)+'</td></tr>';
+  });
   });
 
   html+='<tr class="total-row"><td class="ec" style="font-size:12px;color:var(--text2)">Total por día</td>';
@@ -1735,7 +1793,15 @@ function renderCoverageChart(){
       html+='<div class="cov-empty">Sin turnos con horario definido este d&iacute;a</div></div>';
       return;
     }
-    dayEmps.forEach(emp=>{
+    const filaCobertura=(lista,label)=>'<div class="cov-row cov-total"><div class="cov-row-label">'+label+'</div><div class="cov-row-track">'+
+      buildCoverageSegments(i,lista,rangeStart,rangeEnd).map(seg=>'<div class="cov-bar" style="left:'+seg.leftPct.toFixed(2)+'%;width:'+seg.widthPct.toFixed(2)+'%;background:'+covColor(seg.count)+';color:'+(seg.count>=3?'#fff':'var(--text2)')+'" title="'+seg.count+' persona(s) cubriendo"></div>').join('')+'</div></div>';
+    // Se muestran las áreas del kiosko aunque ese día no tengan a nadie, para
+    // que el hueco se vea.
+    const grupos=agruparPorArea(emps);
+    grupos.forEach(g=>{
+    const gDia=dayEmps.filter(e=>areaHorario(e)===g.id);
+    html+='<div class="cov-area">'+g.icon+' '+g.label+(gDia.length?'':' &middot; '+(avisoSinCubrir(g.id,allEmps,i)||'sin turnos'))+'</div>';
+    gDia.forEach(emp=>{
       const s=schedule[emp.id][i];
       const color=empColor(emp.name);
       let bars='';
@@ -1750,9 +1816,9 @@ function renderCoverageChart(){
       if(s.split&&s.in2&&s.out2)mk(s.in2,s.out2);
       html+='<div class="cov-row"><div class="cov-row-label" title="'+esc(emp.name)+'">'+esc(emp.name)+'</div><div class="cov-row-track">'+bars+'</div></div>';
     });
-    const segs=buildCoverageSegments(i,dayEmps,rangeStart,rangeEnd);
-    const segHtml=segs.map(seg=>'<div class="cov-bar" style="left:'+seg.leftPct.toFixed(2)+'%;width:'+seg.widthPct.toFixed(2)+'%;background:'+covColor(seg.count)+';color:'+(seg.count>=3?'#fff':'var(--text2)')+'" title="'+seg.count+' persona(s) cubriendo"></div>').join('');
-    html+='<div class="cov-row cov-total"><div class="cov-row-label">Cobertura</div><div class="cov-row-track">'+segHtml+'</div></div>';
+    if(grupos.length>1)html+=filaCobertura(gDia,g.label);
+    });
+    html+=filaCobertura(dayEmps,grupos.length>1?'Total kiosko':'Cobertura');
     html+='</div>';
   });
   daysEl.innerHTML=html;
@@ -1867,7 +1933,11 @@ function buildPDVHtml(resto,dates){
   let tbl='<table><thead><tr><th>Empleado</th>';
   dates.forEach(d=>{tbl+='<th>'+d.label+'<br><small>'+d.date+'</small></th>'});
   tbl+='</tr></thead><tbody>';
-  emps.forEach(emp=>{
+  agruparPorArea(emps).forEach(g=>{
+  tbl+='<tr class="ar"><td class="n">'+g.icon+' '+g.label+' ('+g.emps.length+')</td>';
+  DAYS.forEach((_,i)=>{tbl+='<td>'+areaDiaHtml(g,emps,i)+'</td>'});
+  tbl+='</tr>';
+  g.emps.forEach(emp=>{
     tbl+='<tr><td class="n">'+esc(emp.name)+'</td>';
     DAYS.forEach((_,i)=>{
       const s=schedule[emp.id]?.[i];const st=s?.status||'trabajo';
@@ -1883,12 +1953,14 @@ function buildPDVHtml(resto,dates){
     });
     tbl+='</tr>';
   });
+  });
   tbl+='</tbody></table>';
   const css='body{font-family:Arial,sans-serif;font-size:12px;color:#1a1917;padding:20px;max-width:1200px;margin:0 auto}'+
     'h1{font-size:20px;font-weight:700;margin-bottom:3px;color:#2d6a4f}h2{font-size:13px;color:#6b6860;font-weight:400;margin-bottom:16px}'+
     '.leg{display:flex;gap:10px;flex-wrap:wrap;font-size:11px;margin-bottom:14px}.leg span{padding:2px 8px;border-radius:4px}'+
     'table{width:100%;border-collapse:collapse;margin-bottom:14px}th,td{border:1px solid #e2e0d8;padding:6px 8px;text-align:center;font-size:11px;vertical-align:top}'+
     'th{background:#f2f1ed;font-weight:700;font-size:10px;text-transform:uppercase;letter-spacing:.04em}'+
+    'tr.ar td{background:#eaf4ef;color:#1b4332;font-weight:700}tr.ar .area-cero{color:#c0392b}tr.ar .area-apoyo{color:#7a5c00}'+
     'td.n{text-align:left;font-weight:700}td.a{color:#888;text-align:left}'+
     '@media print{@page{size:landscape;margin:1cm}}';
   return '<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8"><title>Horario '+esc(resto.name)+' '+getWeekLabel()+'</title><style>'+css+'</style></head><body>'+
