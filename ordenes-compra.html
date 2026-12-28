@@ -1592,8 +1592,8 @@ function renderOrdenAprobada(orden) {
       + '</span>'
       + '</div>'
       + '<div class="send-btns">'
-      + '<button class="btn-email" onclick="abrirEmail(\'' + encodeURIComponent(emailData.asunto) + '\',\'' + encodeURIComponent(emailData.cuerpo) + '\')">&#9993; Correo</button>'
-      + '<button class="btn-wa" onclick="abrirWA(\'' + encodeURIComponent(waMsg) + '\')">&#128172; WhatsApp</button>'
+      + '<button class="btn-email" onclick="abrirEmail(\'' + encArg(emailData.asunto) + '\',\'' + encArg(emailData.cuerpo) + '\')">&#9993; Correo</button>'
+      + '<button class="btn-wa" onclick="abrirWA(\'' + encArg(waMsg) + '\')">&#128172; WhatsApp</button>'
       + '</div></div>'
       + '<table><thead><tr><th>Producto</th><th>Presentación</th>'
       + '<th style="text-align:right;">Cantidad</th><th style="text-align:right;">Precio</th><th style="text-align:right;">Monto</th>'
@@ -1818,6 +1818,9 @@ function buildWA(prov, orden, items) {
   if (encabezado) encabezado += '\n';
   return encabezado + '*Pedido ' + orden.id + ' - ' + orden.kiosko + '*\nFecha: ' + orden.fecha + '\nProveedor: ' + prov + '\n\n' + lineas;
 }
+// encodeURIComponent NO escapa el apóstrofe: un producto como "Tito's" cortaba
+// el onclick='...' y el botón no hacía nada. Usar encArg dentro de onclick.
+function encArg(v) { return encodeURIComponent(v).replace(/'/g, '%27'); }
 function abrirEmail(asunto, cuerpo) { window.open('mailto:?subject=' + asunto + '&body=' + cuerpo); }
 function abrirWA(msg) { window.open('https://wa.me/?text=' + encodeURIComponent(decodeURIComponent(msg)), '_blank'); }
 
