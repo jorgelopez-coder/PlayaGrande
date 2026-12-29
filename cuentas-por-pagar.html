@@ -160,6 +160,9 @@
     .btn-mini.abono { border-color:var(--amber-lt); background:var(--amber-bg); color:var(--amber); }
     .btn-mini.abono:hover { background:var(--amber); color:#fff; }
     .btn-mini:disabled { opacity:.4; cursor:default; }
+    /* Enlace discreto: editar/anular pagos */
+    .ep-link { font-size:11px; color:var(--subtle); background:none; border:none; padding:2px 0; cursor:pointer; }
+    .ep-link:hover { color:var(--text); text-decoration:underline; }
 
     #btn-toggle-filtros.activo { border-color:var(--green-lt); background:var(--green-bg); color:var(--green); }
     .filtro-badge { display:inline-flex; align-items:center; justify-content:center; min-width:16px; height:16px; padding:0 4px; border-radius:20px; background:var(--green); color:#fff; font-size:10px; font-weight:700; }
@@ -640,6 +643,40 @@
     <div class="modal-foot">
       <button class="btn-sec" onclick="cerrarModal('modal-pago')">Cancelar</button>
       <button class="btn-save" onclick="guardarPago()">Guardar pago</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL EDITAR PAGOS (requiere código de administrador) -->
+<div class="modal-bg" id="modal-editar-pagos">
+  <div class="modal" style="max-width:560px;">
+    <div class="modal-head">
+      <div>
+        <div class="modal-title">Editar pagos</div>
+        <div class="modal-sub" id="ep-sub">Factura —</div>
+      </div>
+      <button class="close-btn" onclick="cerrarEditarPagos()">×</button>
+    </div>
+    <div class="modal-body">
+      <div id="ep-paso-codigo">
+        <div class="field" style="margin-bottom:0;">
+          <label for="ep-codigo">Código de administrador</label>
+          <input type="password" id="ep-codigo" autocomplete="new-password" placeholder="Requerido" onkeydown="if(event.key==='Enter')abrirEdicionPagosConCodigo()">
+        </div>
+      </div>
+      <div id="ep-paso-edicion" style="display:none;">
+        <div id="ep-registros"></div>
+        <div class="field-hint" id="ep-resumen" style="font-size:12px;margin-bottom:.9rem;"></div>
+        <div class="field" style="margin-bottom:0;">
+          <label for="ep-motivo">Motivo (opcional)</label>
+          <input type="text" id="ep-motivo" placeholder="Ej: referencia mal digitada">
+          <div class="field-hint">El cambio queda registrado en Log de cambios.</div>
+        </div>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn-sec" onclick="cerrarEditarPagos()">Cancelar</button>
+      <button class="btn-save" id="ep-btn" onclick="accionEditarPagos()">Continuar</button>
     </div>
   </div>
 </div>
@@ -1973,6 +2010,7 @@ function _renderFacturas() {
                 </tr>`).join('')}
               </tbody>
             </table>` : '<div style="font-size:12px;color:var(--subtle);">Sin abonos registrados.</div>'}
+          ${f.fechaRealPago || f.totalAbonado ? `<div style="text-align:right;margin-top:6px;"><button type="button" class="ep-link" onclick="event.stopPropagation(); abrirEditarPagos('${f.numero}','${f.kiosko}', ${f.ordinal})">Editar pagos</button></div>` : ''}
         </div>
       </div>
       <div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border);">
@@ -3382,6 +3420,244 @@ async function guardarAbono() {
     inicializar();
   } catch(e) {
     showToast('No se pudo registrar el abono: ' + e.message, 'error');
+  }
+}
+
+// ── MODAL EDITAR PAGOS ─────────────────────────────────────────────
+// Corrige abonos y pago total ya registrados. El backend valida el código de
+// administrador al abrir Y al guardar, y devuelve los datos frescos de la hoja.
+const EP_MEDIOS = ['Transferencia','Tarjeta débito','Caja chica','Fondo de caja','Reembolso','Nota de crédito','Otro'];
+const EP_CAMPOS = ['fecha','monto','medio','referencia','reembolso_a','nota_credito','fecha_efectivo'];
+let epEstado = null; // { f, codigo, registros:[{tipo, original, eliminar, el}] }
+
+function abrirEditarPagos(numero, kiosko, ordinal) {
+  const f = facturasAP.find(o => o.numero === numero && o.kiosko === kiosko && o.ordinal === ordinal);
+  if (!f) return;
+  epEstado = { f, codigo: '', registros: null, ocupado: false };
+  document.getElementById('ep-sub').textContent = `${numero} [${kiosko}] · ${f.proveedor}`;
+  document.getElementById('ep-codigo').value = '';
+  document.getElementById('ep-motivo').value = '';
+  document.getElementById('ep-registros').innerHTML = '';
+  document.getElementById('ep-paso-codigo').style.display = '';
+  document.getElementById('ep-paso-edicion').style.display = 'none';
+  epBoton('Continuar', false);
+  document.getElementById('modal-editar-pagos').classList.add('open');
+  document.getElementById('ep-codigo').focus();
+}
+
+function cerrarEditarPagos() {
+  if (epEstado && epEstado.ocupado) return;
+  epEstado = null;
+  document.getElementById('ep-codigo').value = '';
+  cerrarModal('modal-editar-pagos');
+}
+
+function epBoton(texto, ocupado) {
+  const b = document.getElementById('ep-btn');
+  b.textContent = texto; b.disabled = ocupado; b.style.opacity = ocupado ? '.6' : '';
+  if (epEstado) epEstado.ocupado = ocupado;
+}
+
+function accionEditarPagos() {
+  if (!epEstado || epEstado.ocupado) return;
+  if (epEstado.registros) guardarEdicionPagos(); else abrirEdicionPagosConCodigo();
+}
+
+function epClave(f) { return { numero_factura: f.numero, kiosko: f.kiosko, ordinal: f.ordinal }; }
+
+async function abrirEdicionPagosConCodigo() {
+  if (!epEstado || epEstado.ocupado || epEstado.registros) return;
+  const codigo = document.getElementById('ep-codigo').value.trim();
+  if (!codigo) { showToast('Ingresá el código de administrador.', 'error'); return; }
+  epBoton('Verificando…', true);
+  try {
+    const r = await postAP({ modulo: 'leer_pagos_factura', codigo, ...epClave(epEstado.f) });
+    epEstado.codigo = codigo;
+    epEstado.registros = [];
+    const cont = document.getElementById('ep-registros');
+    cont.innerHTML = '';
+    if (r.pago) epAgregarRegistro(cont, 'pago', r.pago, 'Pago total', false);
+    r.abonos.forEach((a, i) => epAgregarRegistro(cont, 'abono', a, `Abono ${i + 1}`, r.abonos_bloqueados));
+    if (!epEstado.registros.length) cont.innerHTML = '<div class="empty" style="padding:1rem;">Esta factura no tiene pagos registrados.</div>';
+    if (r.abonos_bloqueados) cont.insertAdjacentHTML('beforeend', '<div class="field-hint" style="color:var(--amber);margin-bottom:.9rem;">Hay otra factura con este mismo número y kiosko que también tiene abonos. Los abonos solo se pueden corregir en la hoja.</div>');
+    document.getElementById('ep-paso-codigo').style.display = 'none';
+    document.getElementById('ep-paso-edicion').style.display = '';
+    epActualizarResumen();
+    epBoton('Guardar cambios', false);
+  } catch(e) {
+    epBoton('Continuar', false);
+    showToast(e.message, 'error');
+  }
+}
+
+// Los valores se ponen con .value (no interpolados) para que una referencia
+// con comillas o símbolos no rompa el formulario.
+function epAgregarRegistro(cont, tipo, original, titulo, bloqueado) {
+  const el = document.createElement('div');
+  el.style.cssText = 'border:1px solid var(--border);border-radius:10px;padding:12px 14px 2px;margin-bottom:12px;';
+  el.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+      <span class="section-label" style="margin:0;">${titulo}</span>
+      <button type="button" class="ep-link" data-ep="eliminar"></button>
+    </div>
+    <div data-ep="campos">
+      <div class="field-row">
+        <div class="field"><label>Fecha</label><input type="date" data-c="fecha"></div>
+        ${tipo === 'abono' ? '<div class="field"><label>Monto (₡)</label><input type="number" step="0.01" min="0" data-c="monto"></div>' : ''}
+        <div class="field"><label>Medio de pago</label><select data-c="medio"></select></div>
+        <div class="field"><label>Referencia</label><input type="text" data-c="referencia"></div>
+        <div class="field" data-si="Reembolso"><label>Reembolsar a</label><input type="text" data-c="reembolso_a"></div>
+        <div class="field" data-si="Nota de crédito"><label>Nota de crédito asociada</label><input type="text" data-c="nota_credito"></div>
+        <div class="field" data-si="Fondo de caja"><label>Fecha del efectivo</label><input type="date" data-c="fecha_efectivo"></div>
+      </div>
+    </div>`;
+  const sel = el.querySelector('[data-c="medio"]');
+  (EP_MEDIOS.includes(original.medio) ? EP_MEDIOS : [original.medio, ...EP_MEDIOS])
+    .forEach(m => sel.add(new Option(m || 'Sin indicar', m)));
+  el.querySelectorAll('[data-c]').forEach(i => { i.value = original[i.dataset.c] ?? ''; i.disabled = bloqueado; });
+
+  const reg = { tipo, original, eliminar: false, el };
+  const btn = el.querySelector('[data-ep="eliminar"]');
+  const pintar = () => {
+    el.querySelectorAll('[data-si]').forEach(d => { d.style.display = d.dataset.si === sel.value ? '' : 'none'; });
+    el.querySelector('[data-ep="campos"]').style.display = reg.eliminar ? 'none' : '';
+    btn.textContent = reg.eliminar ? 'Deshacer' : (tipo === 'pago' ? 'Anular pago' : 'Eliminar abono');
+    el.style.opacity = reg.eliminar ? '.55' : '';
+    el.style.paddingBottom = reg.eliminar ? '6px' : '';
+    el.querySelector('.section-label').textContent = titulo + (reg.eliminar ? (tipo === 'pago' ? ' — se anulará' : ' — se eliminará') : '');
+  };
+  btn.style.display = bloqueado ? 'none' : '';
+  btn.onclick = () => { reg.eliminar = !reg.eliminar; pintar(); epActualizarResumen(); };
+  el.addEventListener('input', () => { pintar(); epActualizarResumen(); });
+  epEstado.registros.push(reg);
+  pintar();
+  cont.appendChild(el);
+}
+
+function epValores(reg) {
+  const v = {};
+  reg.el.querySelectorAll('[data-c]').forEach(i => { v[i.dataset.c] = i.dataset.c === 'monto' ? (parseFloat(i.value) || 0) : i.value.trim(); });
+  if (v.medio !== 'Reembolso') v.reembolso_a = '';
+  if (v.medio !== 'Nota de crédito') v.nota_credito = '';
+  if (v.medio !== 'Fondo de caja') v.fecha_efectivo = '';
+  return v;
+}
+
+// Compara contra lo que se mostró al abrir. Un campo auxiliar viejo que ya no
+// corresponde al medio (p.ej. "Reembolsado a" en una Transferencia) no cuenta
+// por sí solo como cambio.
+function epCambio(reg) {
+  if (reg.eliminar) return true;
+  const v = epValores(reg), o = reg.original;
+  const aux = { reembolso_a: 'Reembolso', nota_credito: 'Nota de crédito', fecha_efectivo: 'Fondo de caja' };
+  return EP_CAMPOS.some(k => {
+    if (!(k in v)) return false;
+    if (aux[k] && v.medio !== aux[k]) return false;
+    return k === 'monto' ? Math.abs(v.monto - (o.monto||0)) > 0.004 : v[k] !== String(o[k] || '').trim();
+  });
+}
+
+function epTotalAbonos() {
+  return epEstado.registros.filter(r => r.tipo === 'abono' && !r.eliminar).reduce((s, r) => s + (epValores(r).monto || 0), 0);
+}
+
+function epActualizarResumen() {
+  const f = epEstado.f, el = document.getElementById('ep-resumen');
+  const pago = epEstado.registros.find(r => r.tipo === 'pago');
+  const total = epTotalAbonos();
+  const saldo = f.montoColones != null ? Math.round((f.montoColones - total) * 100) / 100 : null;
+  const excede = saldo != null && saldo < -0.01;
+  el.style.color = excede ? 'var(--red)' : 'var(--muted)';
+  el.textContent = `Total abonado: ${fmt(total)}` + (
+    pago && !pago.eliminar ? ' · Factura cancelada con pago total'
+    : saldo == null ? ' · Falta tipo de cambio para calcular el saldo'
+    : excede ? ` · Los abonos superan la factura por ${fmt(-saldo)}`
+    : ` · Saldo pendiente: ${fmt(saldo)}`);
+}
+
+// Un pago con "Fondo de caja" ya rebajó efectivo en Depósitos. Si cambia su
+// monto, fecha del efectivo o medio, se manda un movimiento negativo que
+// revierte el anterior y otro con el dato nuevo.
+function epMovimientosFondo(antes, montoAntes, despues, montoDespues) {
+  const lado = (x, monto) => x && x.medio === 'Fondo de caja' && x.fecha_efectivo ? { fecha: x.fecha_efectivo, monto } : null;
+  const a = lado(antes, montoAntes), d = lado(despues, montoDespues);
+  if (a && d && a.fecha === d.fecha && Math.abs(a.monto - d.monto) < 0.005) return [];
+  const mov = [];
+  if (a) mov.push({ fecha: a.fecha, monto: -a.monto });
+  if (d) mov.push({ fecha: d.fecha, monto: d.monto });
+  return mov;
+}
+
+function recalcularEstadoFactura(f) {
+  f.saldoPendiente = f.montoColones != null ? Math.round((f.montoColones - f.totalAbonado) * 100) / 100 : 0;
+  if (f.fechaRealPago) f.estado = 'Cancelada';
+  else if (f.totalAbonado > 0) f.estado = f.saldoPendiente > 0.01 ? 'Abono' : 'Cancelada';
+  else if (f.fechaVencimiento && hoyISO > f.fechaVencimiento) f.estado = 'Vencida';
+  else f.estado = 'A tiempo';
+  if (f.estado === 'Cancelada') f.saldoPendiente = 0;
+}
+
+async function guardarEdicionPagos() {
+  const { f, codigo } = epEstado;
+  const cambiados = epEstado.registros.filter(epCambio);
+  if (!cambiados.length) { showToast('No hay cambios para guardar.', 'error'); return; }
+
+  for (const r of cambiados) {
+    if (r.eliminar) continue;
+    const v = epValores(r), que = r.tipo === 'pago' ? 'el pago total' : 'el abono';
+    if (!v.fecha) { showToast(`Ingresá la fecha de ${que}.`, 'error'); return; }
+    if (r.tipo === 'abono' && !(v.monto > 0)) { showToast('Ingresá un monto de abono válido.', 'error'); return; }
+    if (v.medio === 'Reembolso' && !v.reembolso_a) { showToast('Ingresá a quién se reembolsa.', 'error'); return; }
+    if (v.medio === 'Nota de crédito' && !v.nota_credito) { showToast('Ingresá la nota de crédito asociada.', 'error'); return; }
+    if (v.medio === 'Fondo de caja' && !v.fecha_efectivo) { showToast('Ingresá la fecha del efectivo (cierre de caja).', 'error'); return; }
+  }
+  const nElim = cambiados.filter(r => r.eliminar).length;
+  if (nElim && !confirm(`Vas a anular/eliminar ${nElim} pago(s) de la factura ${f.numero}. El saldo de la factura se recalcula. ¿Continuar?`)) return;
+
+  const montoPagoTotal = f.montoColones || f.monto; // mismo monto que manda guardarPago()
+  const movimientos = [];
+  const aPayload = r => {
+    const v = r.eliminar ? null : epValores(r);
+    const esAbono = r.tipo === 'abono';
+    movimientos.push(...epMovimientosFondo(r.original, esAbono ? r.original.monto : montoPagoTotal, v, esAbono && v ? v.monto : montoPagoTotal)
+      .map(m => ({ ...m, referencia: (v || r.original).referencia })));
+    return { ...(v || {}), eliminar: r.eliminar, original: r.original, fila: r.original.fila };
+  };
+  const pago = cambiados.find(r => r.tipo === 'pago');
+  const abonos = cambiados.filter(r => r.tipo === 'abono');
+  const motivo = document.getElementById('ep-motivo').value.trim();
+  const usuario = (PORTAL_SESION && PORTAL_SESION.nombre) || '';
+
+  epBoton('Guardando…', true);
+  try {
+    const r = await postAP({
+      modulo: 'editar_pagos_factura', codigo, ...epClave(f), motivo, usuario,
+      pago: pago ? aPayload(pago) : null, abonos: abonos.map(aPayload)
+    });
+    for (const m of movimientos) {
+      await enviarSalidaFondo(m.fecha, f.kiosko, m.monto, f.proveedor, f.numero, m.referencia, m.monto < 0 ? 'Reversión por edición de pago' : 'Pago editado');
+    }
+    const p = r.pago || {};
+    f.fechaRealPago = p.fecha || ''; f.medioPago = p.medio || ''; f.referenciaPago = p.referencia || '';
+    if (abonos.length) {
+      f.totalAbonado = r.total_abonado || 0;
+      dataAbonos = dataAbonos.filter(a => !(a['Factura'] === f.numero && a['Kiosko'] === f.kiosko))
+        .concat(r.abonos.map(a => ({ 'Factura': f.numero, 'Kiosko': f.kiosko, 'Fecha de abono': a.fecha, 'Monto abonado': a.monto, 'Medio de pago': a.medio, 'Referencia': a.referencia })));
+    }
+    recalcularEstadoFactura(f);
+    const ahora = new Date(), dd = n => String(n).padStart(2, '0');
+    dataLogCambios.push({
+      'Fecha y hora': `${ahora.getDate()}/${ahora.getMonth()+1}/${ahora.getFullYear()} ${dd(ahora.getHours())}:${dd(ahora.getMinutes())}:${dd(ahora.getSeconds())}`,
+      'Acción': 'Edición de pagos', 'Factura': f.numero, 'Proveedor': f.proveedor,
+      'Kiosko anterior': f.kiosko, 'Kiosko nuevo': f.kiosko, 'Usuario': usuario, 'Detalle': r.detalle_log || ''
+    });
+    epBoton('Guardar cambios', false);
+    cerrarEditarPagos();
+    showToast('Pagos actualizados ✓', 'success');
+    inicializar();
+  } catch(e) {
+    epBoton('Guardar cambios', false);
+    showToast('No se pudo guardar: ' + e.message, 'error');
   }
 }
 
