@@ -106,6 +106,7 @@ tbody tr:last-child td{border-bottom:none}
 .si-bg{background:var(--inc-bg)!important;color:var(--inc-text)}
 .sp-bg{background:var(--per-bg)!important;color:var(--per-text)}
 .sl-bg{background:var(--lib-bg)!important;color:var(--lib-text)}
+.sb-bg{background:repeating-linear-gradient(45deg,#e5e7eb,#e5e7eb 6px,#f3f4f6 6px,#f3f4f6 12px)!important;color:#374151;box-shadow:inset 3px 0 0 #6b7280}
 .sc-bg{background:#e0f7fa!important;color:#0e6b73;box-shadow:inset 3px 0 0 #0e6b73}
 .cob-hint{font-size:9px;font-weight:600;color:#0e6b73;background:#e0f7fa;border-radius:3px;padding:1px 4px;margin:1px 0;text-align:center}
 .auto-tag{font-size:9px;font-weight:600;text-transform:uppercase;letter-spacing:.04em;opacity:.7;margin-top:-2px}
@@ -351,6 +352,7 @@ tbody tr:last-child td{border-bottom:none}
     <span class="legend-item"><span class="legend-dot" style="background:var(--per-bg);border:1px solid var(--per-border)"></span>Permiso sin goce (auto)</span>
     <span class="legend-item"><span class="legend-dot" style="background:var(--lib-bg);border:1px solid var(--lib-border)"></span>D&iacute;a libre</span>
     <span class="legend-item"><span class="legend-dot" style="background:var(--lib-bg);border:1px solid var(--lib-border)"></span>Otro</span>
+    <span class="legend-item"><span class="legend-dot" style="background:#d1d5db;border:1px solid #6b7280"></span>D&iacute;a bloqueado (no suma horas)</span>
   </div>
 
   <div id="sched-container"></div>
@@ -497,6 +499,9 @@ const ST = {
   permiso:    {label:'Permiso sin goce',icon:'📋', bgCls:'sp-bg'},
   otro:       {label:'Otro',            icon:'📌', bgCls:'sl-bg'},
   cubre:      {label:'Cubre otro kiosko', icon:'🔄', bgCls:'sc-bg'},
+  // Día bloqueado: no se asigna turno, no suma horas ni cuenta como día libre
+  // (el día libre sí se refleja con 8h en planilla.html; este no).
+  bloqueado:  {label:'Día bloqueado',   icon:'🔒', bgCls:'sb-bg'},
 };
 const HORAS_VACACIONES = 8;
 let extraTarget = null;
@@ -1265,6 +1270,7 @@ function setStatus(empId,day,val){
   schedule[empId][day].autoPerm=false; // idem para permiso sin goce auto-marcado
   if(val!=='otro') schedule[empId][day].otroLabel='';
   if(val!=='cubre') schedule[empId][day].cubreKiosko='';
+  if(val==='bloqueado') Object.assign(schedule[empId][day],{in:'',out:'',in2:'',out2:'',split:false});
   renderSched();
 }
 
@@ -1614,6 +1620,7 @@ function buildDayCell(empId,i,dates){
     const selEl='<select class="st-sel" onchange="setStatus(\''+empId+'\','+i+',this.value)"'+dis+'>'+
       '<option value="trabajo"'+(st==='trabajo'?' selected':'')+'>Turno normal</option>'+
       '<option value="libre"'+(st==='libre'?' selected':'')+'>Día libre</option>'+
+      '<option value="bloqueado">Día bloqueado</option>'+
       '</select>';
     if(st==='libre'){
       const info=ST.libre;
@@ -1642,8 +1649,10 @@ function buildDayCell(empId,i,dates){
   const quitarBtn=(semanaCerrada||(st==='vacaciones'&&s.autoVac)||(st==='permiso'&&s.autoPerm))
     ? ''
     : '<button type="button" class="btn-quitar" onclick="setStatus(\''+empId+'\','+i+',\'trabajo\')">Quitar</button>';
-  const lockTag=(st==='cubre')?'<div class="blocked-detail">🔒 Bloqueado aquí</div>':'';
-  return '<td class="'+info.bgCls+'"><div class="special-td">'+copyBtn+'<div class="sp-icon">'+info.icon+'</div><div class="sp-lbl">'+lbl+'</div>'+lockTag+autoTag+horasTag+quitarBtn+noteEl+'</div></td>';
+  const lockTag=(st==='cubre')?'<div class="blocked-detail">🔒 Bloqueado aquí</div>':(st==='bloqueado')?'<div style="font-size:10px">No suma horas</div>':'';
+  // Un día bloqueado no se puede pisar copiando el turno anterior: hay que quitarlo primero.
+  const copyEsp=(st==='bloqueado')?'':copyBtn;
+  return '<td class="'+info.bgCls+'"><div class="special-td">'+copyEsp+'<div class="sp-icon">'+info.icon+'</div><div class="sp-lbl">'+lbl+'</div>'+lockTag+autoTag+horasTag+quitarBtn+noteEl+'</div></td>';
 }
 
 function renderSched(){
@@ -1928,6 +1937,7 @@ function buildPDVHtml(resto,dates){
     libre:{bg:'#f1f5f9',text:'#334155',icon:'🌙',label:'Día libre'},
     otro:{bg:'#f1f5f9',text:'#334155',icon:'📌',label:'Otro'},
     cubre:{bg:'#e0f7fa',text:'#0e6b73',icon:'🔄',label:'Cubre otro kiosko'},
+    bloqueado:{bg:'#e5e7eb',text:'#374151',icon:'🔒',label:'Día bloqueado'},
   };
   const emps=employees.filter(e=>e.restoId===resto.id||e.restoId===ROTATIVO);
   let tbl='<table><thead><tr><th>Empleado</th>';
@@ -1970,6 +1980,7 @@ function buildPDVHtml(resto,dates){
     '<span style="background:#fef3c7;color:#78350f">🏥 Incapacidad</span>'+
     '<span style="background:#f3e8ff;color:#4c1d95">📋 Permiso sin goce</span>'+
     '<span style="background:#f1f5f9;color:#334155">🌙 Día libre</span>'+
+    '<span style="background:#e5e7eb;color:#374151">🔒 Día bloqueado</span>'+
     '</div>'+tbl+'</body></html>';
 }
 
@@ -2141,7 +2152,7 @@ function _colabAgg(){
     const nombre=(r['Colaborador']||'').toString().trim();
     if(!nombre) return;
     const key=normTxt(nombre);
-    if(!map[key]) map[key]={name:nombre, dias:0, horas:0, kioskos:{}, aus:{vacaciones:0,incapacidad:0,permiso:0,otro:0}, detalle:[]};
+    if(!map[key]) map[key]={name:nombre, dias:0, horas:0, kioskos:{}, aus:{vacaciones:0,incapacidad:0,permiso:0,otro:0,bloqueado:0}, detalle:[]};
     const o=map[key];
     const fecha=(r['Fecha']||'');
     if(est==='trabajo'){
@@ -2189,6 +2200,7 @@ function renderColaboradores(){
     if(o.aus.incapacidad) ap.push(o.aus.incapacidad+' inc');
     if(o.aus.permiso) ap.push(o.aus.permiso+' permiso');
     if(o.aus.otro) ap.push(o.aus.otro+' otro');
+    if(o.aus.bloqueado) ap.push(o.aus.bloqueado+' bloq');
     const ausTxt=ap.length?'<span class="colab-aus">'+ap.join(' \u00b7 ')+'</span>':'';
     html+='<div class="colab-card">'+
       '<div class="colab-head" onclick="colabToggle('+idx+')">'+
@@ -2205,7 +2217,7 @@ function renderColaboradores(){
 
 function colabDetalleHTML(o){
   const det=o.detalle.slice().sort(function(a,b){return a.fecha<b.fecha?-1:(a.fecha>b.fecha?1:0);});
-  const EST={vacaciones:'\ud83c\udf34 Vacaciones',incapacidad:'\ud83c\udfe5 Incapacidad',permiso:'\ud83d\udccb Permiso sin goce',otro:'\ud83d\udccc Otro'};
+  const EST={vacaciones:'\ud83c\udf34 Vacaciones',incapacidad:'\ud83c\udfe5 Incapacidad',permiso:'\ud83d\udccb Permiso sin goce',otro:'\ud83d\udccc Otro',bloqueado:'\ud83d\udd12 D\u00eda bloqueado'};
   let t='<table class="colab-dtable"><thead><tr><th>Fecha</th><th>D\u00eda</th><th>Kiosko</th><th>Horario</th><th>Horas</th></tr></thead><tbody>';
   det.forEach(function(d){
     let horario, horas;
